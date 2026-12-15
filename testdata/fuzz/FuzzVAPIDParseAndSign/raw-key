@@ -1,0 +1,6 @@
+go test fuzz v1
+[]byte("")
+string("q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94")
+string("mailto:notifications@example.com")
+string("https://push.example.com")
+string("")
