@@ -389,7 +389,13 @@ func (m *Message) Validate() error { return m.n.options.validate() }
 func (m *Message) ToMap() map[string]any { return m.n.fields() }
 
 // Payload JSON-encodes laravel-notification-channels/webpush WebPushMessage::toArray.
-func (m *Message) Payload() ([]byte, error) { return payloadJSON(m.ToMap()) }
+func (m *Message) Payload() ([]byte, error) {
+	fields := m.ToMap()
+	if len(fields) == 0 {
+		return []byte("[]"), nil
+	}
+	return payloadJSON(fields)
+}
 
 // Action adds a button and destination as in laravel-notification-channels/webpush DeclarativeWebPushMessage::action.
 func (m *DeclarativeMessage) Action(title, action, navigate string, icon ...string) *DeclarativeMessage {
@@ -475,3 +481,6 @@ func (m *DeclarativeMessage) Payload() ([]byte, error) {
 	}
 	return payloadJSON(fields)
 }
+
+// Validate checks the per-message options accepted by minishlink/web-push WebPush.
+func (opts SendOptions) Validate() error { return opts.validate() }

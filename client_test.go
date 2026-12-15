@@ -245,3 +245,42 @@ func TestPrepareRequestLegacyAndMessageOptions(t *testing.T) {
 		t.Fatalf("send declarative message: %v", err)
 	}
 }
+
+func TestSendBatchKeepsQueueIsolated(t *testing.T) {
+	requests := make(chan string, 3)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.URL.Path
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer server.Close()
+	client := testClient(t, WithLoopbackTesting(server.Client()))
+	pending := testSubscription(server.URL + "/sub/pending")
+	immediate := testSubscription(server.URL + "/sub/immediate")
+	if err := client.QueueNotification(pending, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	bad := testSubscription("https://push.example.com/sub/outside-loopback")
+	if reports, err := client.SendBatch(t.Context(), []Subscription{immediate, bad}, nil, nil, nil); err == nil || len(reports) > 0 {
+		t.Fatalf("invalid batch was delivered: %v", err)
+	}
+	report, err := client.SendBatch(t.Context(), []Subscription{immediate}, nil, nil, nil)
+	if err != nil || len(report) != 1 || report[0].Endpoint != immediate.Endpoint || client.CountPending() != 1 {
+		t.Fatalf("isolated batch delivery failed: %v", err)
+	}
+	report, err = client.Flush(t.Context(), 0)
+	if err != nil || len(report) != 1 || report[0].Endpoint != pending.Endpoint || client.CountPending() != 0 {
+		t.Fatalf("original queue flush failed: %v", err)
+	}
+	close(requests)
+	i := 0
+	want := []string{"/sub/immediate", "/sub/pending"}
+	for request := range requests {
+		if i >= len(want) || request != want[i] {
+			t.Fatalf("unexpected request %q at offset %d", request, i)
+		}
+		i++
+	}
+	if i != len(want) {
+		t.Fatalf("got %d requests, want %d", i, len(want))
+	}
+}

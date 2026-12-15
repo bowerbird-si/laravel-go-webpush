@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("[{\"endpoint\":\"https://push.example.com/sub/synthetic\",\"publicKey\":\"synthetic-public\",\"authToken\":\"synthetic-auth\",\"contentEncoding\":\"aes128gcm\"}]")

@@ -629,3 +629,33 @@ func (c Client) MarshalText() ([]byte, error) { return []byte(c.String()), nil }
 
 // MarshalJSON protects minishlink/web-push WebPush state in JSON.
 func (c Client) MarshalJSON() ([]byte, error) { return json.Marshal(c.String()) }
+
+// SendBatch queues and flushes a single minishlink/web-push WebPush batch in
+// isolation from other batches and from notifications pending on c.
+func (c *Client) SendBatch(ctx context.Context, subs []Subscription, payload []byte, opts *SendOptions, auth *VAPIDConfig) ([]MessageSentReport, error) {
+	batch := *c
+	batch.state = &clientState{cache: make(map[[32]byte]cachedHeaders)}
+	for _, sub := range subs {
+		if err := batch.QueueNotification(sub, payload, opts, auth); err != nil {
+			return nil, err
+		}
+	}
+	return batch.Flush(ctx, 0)
+}
+
+// IsWebPushTestFake reports whether the minishlink/web-push client uses the
+// loopback-only test transport.
+func (c *Client) IsWebPushTestFake() bool { return c.loopback }
+
+// WithVAPIDIdentity copies the minishlink/web-push client with the given VAPID
+// identity, sharing its HTTP transport and creating an independent queue.
+func (c *Client) WithVAPIDIdentity(auth VAPIDConfig) (*Client, error) {
+	vapid, err := ValidateVAPID(auth)
+	if err != nil {
+		return nil, err
+	}
+	copy := *c
+	copy.vapid = vapid
+	copy.state = &clientState{cache: make(map[[32]byte]cachedHeaders)}
+	return &copy, nil
+}
