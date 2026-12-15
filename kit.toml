@@ -23,9 +23,13 @@ listed = false                  # true once the package's listing on oss.bowerbi
 scorecard_badge = false         # true once an OpenSSF Scorecard report is published
 # twin = "goblade"       # optional, for Rust and Go packages with different names
 
-# [[readme.related]]
-# package = "oxblade-icons"
-# why = "Icon components for oxblade templates"
+[[readme.related]]
+package = "laravel-go-fcm"
+why = "Firebase Cloud Messaging push notifications for Go and Laravel for Go"
+
+[[readme.related]]
+package = "laravel-go-apn"
+why = "Apple Push Notification service HTTP/2 client and channel for Laravel for Go"
 
 [ci]
 services = []                   # postgres, redis, mysql: started by `kit ci` in CI

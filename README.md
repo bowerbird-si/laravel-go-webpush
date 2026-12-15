@@ -49,7 +49,11 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 
 ## Differences from PHP
 
-None yet. Every deliberate difference is listed here, with its reason.
+- **Runtime extension checks (`utils.requirements`):** Go compiles cryptography and HTTP directly from the standard library (`crypto/ecdh`, `crypto/aes`, `crypto/cipher`, `crypto/hkdf`, `crypto/ecdsa`, `net/http`), so PHP extension probes (`curl`, `mbstring`, `openssl`, `gmp`/`bcmath`) do not apply.
+- **Asset publishing (`provider.publish_assets`):** Laravel for Go registers configuration and `laravelwebpush.Migration` directly in `Package.Register` rather than publishing PHP stub files via `vendor:publish`.
+- **HTTPS-only endpoints and SSRF guards:** `Client` requires `https://` endpoints (up to 1,024 bytes), rejects private/loopback/metadata IPs with a DNS-pinning dialer, blocks HTTP redirects (`ErrRedirectBlocked`, 2xx-only success), enforces `mailto:`/`https:` VAPID subjects and public/private key agreement, clamps `aesgcm` padding to non-negative lengths, and redacts credentials in logs and errors.
+
+See [Migrating from PHP](docs/migrating-from-php.md) and [Security](docs/security.md) for details.
 
 ## Installation and configuration
 
@@ -64,13 +68,15 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-webpush/blob/main/doc
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-36 tests · 77 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
+37 tests · 77 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
 ## Related packages
 
 - [`laravel-rust-webpush`](https://github.com/bowerbird-si/laravel-rust-webpush): the Rust version of this package.
+- [`laravel-go-fcm`](https://github.com/bowerbird-si/laravel-go-fcm): firebase Cloud Messaging push notifications for Go and Laravel for Go.
+- [`laravel-go-apn`](https://github.com/bowerbird-si/laravel-go-apn): apple Push Notification service HTTP/2 client and channel for Laravel for Go.
 <!-- /kit:related -->
 
 ## Contributing
