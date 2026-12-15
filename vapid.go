@@ -277,8 +277,8 @@ func VerifyVAPIDJWT(token string, publicKey []byte, expectedAudience string, now
 	if !validAudience(expectedAudience) || strings.ContainsAny(token, "\r\n") || strings.Count(token, ".") != 2 {
 		return VAPIDClaims{}, ErrInvalidVAPIDToken
 	}
-	x, y := elliptic.Unmarshal(elliptic.P256(), publicKey)
-	if x == nil {
+	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), publicKey)
+	if err != nil {
 		return VAPIDClaims{}, ErrInvalidVAPIDToken
 	}
 	headerPart, rest, _ := strings.Cut(token, ".")
@@ -288,7 +288,6 @@ func VerifyVAPIDJWT(token string, publicKey []byte, expectedAudience string, now
 		return VAPIDClaims{}, ErrInvalidVAPIDToken
 	}
 	hash := sha256.Sum256([]byte(headerPart + "." + payload))
-	pub := &ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y}
 	if !ecdsa.Verify(pub, hash[:], new(big.Int).SetBytes(sigBytes[:32]), new(big.Int).SetBytes(sigBytes[32:])) {
 		return VAPIDClaims{}, ErrInvalidVAPIDToken
 	}
