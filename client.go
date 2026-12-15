@@ -324,20 +324,29 @@ func (c *Client) QueueNotification(sub Subscription, payload []byte, opts *SendO
 	return nil
 }
 
-func messageParts(msg PayloadMessage) ([]byte, SendOptions, error) {
+// ValidateMessage returns safe validation errors for a laravel-notification-channels/webpush
+// WebPushMessageInterface, including application-supplied implementations.
+func ValidateMessage(msg PayloadMessage) error {
 	if msg == nil {
-		return nil, SendOptions{}, ErrMessageValidationFailed
+		return ErrMessageValidationFailed
 	}
 	if err := msg.Validate(); err != nil {
 		for _, known := range [...]error{
 			ErrTitleRequired, ErrNavigateRequired, ErrInvalidTTL, ErrInvalidUrgency,
-			ErrInvalidTopic, ErrInvalidContentType, ErrInvalidBatchSize, ErrInvalidConcurrency,
+			ErrInvalidTopic, ErrInvalidContentType, ErrInvalidBatchSize, ErrInvalidConcurrency, ErrPayloadTooLarge,
 		} {
 			if errors.Is(err, known) {
-				return nil, SendOptions{}, known
+				return known
 			}
 		}
-		return nil, SendOptions{}, ErrMessageValidationFailed
+		return ErrMessageValidationFailed
+	}
+	return nil
+}
+
+func messageParts(msg PayloadMessage) ([]byte, SendOptions, error) {
+	if err := ValidateMessage(msg); err != nil {
+		return nil, SendOptions{}, err
 	}
 	payload, err := msg.Payload()
 	if err != nil {
@@ -607,7 +616,6 @@ func (c *Client) deliver(req *http.Request, endpoint string) MessageSentReport {
 			report.ResponseBody = body
 		}
 	}
-	report.Success = report.IsSuccess()
 	report.Reason = report.safeReason()
 	return report
 }
@@ -631,16 +639,33 @@ func (c Client) MarshalText() ([]byte, error) { return []byte(c.String()), nil }
 func (c Client) MarshalJSON() ([]byte, error) { return json.Marshal(c.String()) }
 
 // SendBatch queues and flushes a single minishlink/web-push WebPush batch in
-// isolation from other batches and from notifications pending on c.
+// isolation from other batches and from notifications pending on c. Invalid
+// subscriptions produce individual failure reports in input order.
 func (c *Client) SendBatch(ctx context.Context, subs []Subscription, payload []byte, opts *SendOptions, auth *VAPIDConfig) ([]MessageSentReport, error) {
 	batch := *c
 	batch.state = &clientState{cache: make(map[[32]byte]cachedHeaders)}
-	for _, sub := range subs {
+	reports := make([]MessageSentReport, len(subs))
+	var queued []int
+	for i, sub := range subs {
 		if err := batch.QueueNotification(sub, payload, opts, auth); err != nil {
-			return nil, err
+			reports[i] = failureReport(sub.Endpoint, err)
+			continue
+		}
+		queued = append(queued, i)
+	}
+	sent, err := batch.Flush(ctx, 0)
+	if err != nil {
+		for _, push := range batch.state.queue {
+			clear(push.padded)
+		}
+		for _, i := range queued {
+			reports[i] = failureReport(subs[i].Endpoint, err)
 		}
 	}
-	return batch.Flush(ctx, 0)
+	for i, report := range sent {
+		reports[queued[i]] = report
+	}
+	return reports, err
 }
 
 // IsWebPushTestFake reports whether the minishlink/web-push client uses the

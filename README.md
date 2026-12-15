@@ -21,19 +21,56 @@ go get github.com/bowerbird-si/laravel-go-webpush
 package webpush_test
 
 import (
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 
 	"github.com/bowerbird-si/laravel-go-webpush"
 )
 
-// The quick start: the README shows this example, and CI runs it.
+// Example generates a signing identity and encrypts a message for a synthetic browser.
 func Example() {
-	fmt.Println(webpush.Version != "")
-	// Output: true
+	keys, err := webpush.GenerateVAPIDKeys()
+	if err != nil {
+		panic(err)
+	}
+	// In an application, store the signing private key securely and publish the public key.
+	fmt.Println("VAPID public key ready:", keys.PublicKey != "")
+
+	browser, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	auth := make([]byte, 16)
+	rand.Read(auth)
+	sub, err := webpush.NewSubscription("https://app.example.com/subscription",
+		base64.RawURLEncoding.EncodeToString(browser.PublicKey().Bytes()),
+		base64.RawURLEncoding.EncodeToString(auth), webpush.EncodingAES128GCM)
+	if err != nil {
+		panic(err)
+	}
+	message := webpush.NewMessage().Title("Update").Body("Your report is ready")
+	payload, err := message.Payload()
+	if err != nil {
+		panic(err)
+	}
+	padded, err := webpush.PadPayload(payload, 0, sub.ContentEncoding)
+	if err != nil {
+		panic(err)
+	}
+	sealed, err := webpush.Encrypt(padded, sub.PublicKey, sub.AuthToken, sub.ContentEncoding)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println("Encrypted body ready:", len(sealed.Body) > len(payload))
+	// Output:
+	// VAPID public key ready: true
+	// Encrypted body ready: true
 }
 ```
 
-The same code is in [`example_test.go`](example_test.go); CI compiles it, and runs it when it has an `// Output:` line.
+CI runs this example from [example_test.go](example_test.go).
 
 ## PHP parity
 
@@ -42,16 +79,23 @@ Follows [laravel-notification-channels/webpush](https://github.com/laravel-notif
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| full | 33 | 31 | 2 | 0 | 77 | 2026-12-15 |
+| full | 39 | 31 | 8 | 0 | 77 | 2026-12-15 |
 
 Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/laravel-go-webpush/blob/main/parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
 
 ## Differences from PHP
 
-- **Runtime extension checks (`utils.requirements`):** Go compiles cryptography and HTTP directly from the standard library (`crypto/ecdh`, `crypto/aes`, `crypto/cipher`, `crypto/hkdf`, `crypto/ecdsa`, `net/http`), so PHP extension probes (`curl`, `mbstring`, `openssl`, `gmp`/`bcmath`) do not apply.
-- **Asset publishing (`provider.publish_assets`):** Laravel for Go registers configuration and `laravelwebpush.Migration` directly in `Package.Register` rather than publishing PHP stub files via `vendor:publish`.
-- **HTTPS-only endpoints and SSRF guards:** `Client` requires `https://` endpoints (up to 1,024 bytes), rejects private/loopback/metadata IPs with a DNS-pinning dialer, blocks HTTP redirects (`ErrRedirectBlocked`, 2xx-only success), enforces `mailto:`/`https:` VAPID subjects and public/private key agreement, clamps `aesgcm` padding to non-negative lengths, and redacts credentials in logs and errors.
+- `utils.requirements` uses Go's standard library for cryptography and HTTP. PHP runtime extension checks are unnecessary.
+- `provider.publish_assets` registers configuration and migrations directly in `Package.Register` in place of `vendor:publish`.
+- `delivery.send_one_queue_isolation` keeps existing pending notifications queued when `SendOne` sends a notification. Use `Flush` to deliver the pending queue.
+- `delivery.payload_without_keys` rejects a payload when browser keys are missing. Pass a nil payload to send an empty push.
+- `report.raw_psr7_and_json` exposes delivery status and a bounded response body. Go omits raw PSR-7 messages and request payloads. Diagnostic JSON contains the endpoint origin and an empty payload field.
+- `utils.php_helpers` uses Go's byte lengths, P-256 types, and typed constructor and send options in place of PHP helpers, the `Notification` class, and mutable default setters. Empty per-message `Urgency` and `Topic` inherit client defaults.
+- `storage.eloquent_model_and_upgrade_migration` uses typed records and client options. It creates a new 1,024-character endpoint column. When reusing a PHP table, apply any endpoint column upgrade yourself and set `RegisterMigrations = false`.
+- `channel.stale_routes_and_expiry` rechecks queued store-backed routes and prunes 404/410 responses only if the stored row still matches the delivery attempt. Ad-hoc routes require opt-in for endpoint-only cleanup.
+
+Go also validates HTTPS endpoints, VAPID credentials, and legacy padding, and blocks redirects.
 
 See [Migrating from PHP](docs/migrating-from-php.md) and [Security](docs/security.md) for details.
 
@@ -68,7 +112,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-webpush/blob/main/doc
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-37 tests · 77 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
+49 tests · 77 PHP fixtures · 7 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

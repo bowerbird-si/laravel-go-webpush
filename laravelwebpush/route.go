@@ -11,7 +11,7 @@ import (
 
 // Route is the comparable destination returned by laravel-notification-channels/webpush
 // HasPushSubscriptions::routeNotificationForWebPush. Its zero value skips delivery.
-// Queue JSON contains subscription credentials and must be kept private.
+// MarshalQueueJSON preserves private delivery data for a queue.
 type Route struct {
 	encoded string
 	count   int
@@ -23,6 +23,10 @@ type subscriptionWire struct {
 	PublicKey       string                  `json:"publicKey"`
 	AuthToken       string                  `json:"authToken"`
 	ContentEncoding webpush.ContentEncoding `json:"contentEncoding"`
+	RecordID        int64                   `json:"recordId,omitempty"`
+	OwnerType       string                  `json:"ownerType,omitempty"`
+	OwnerID         string                  `json:"ownerId,omitempty"`
+	Revision        string                  `json:"revision,omitempty"`
 }
 
 // OneSubscription builds a laravel-notification-channels/webpush route for one subscription.
@@ -30,24 +34,48 @@ func OneSubscription(sub webpush.Subscription) Route { return Subscriptions(sub)
 
 // Subscriptions builds a laravel-notification-channels/webpush route in delivery order.
 func Subscriptions(subs ...webpush.Subscription) Route {
-	if len(subs) == 0 {
-		return Route{}
-	}
 	wire := make([]subscriptionWire, len(subs))
 	for i, sub := range subs {
-		wire[i] = subscriptionWire(sub)
+		wire[i] = subscriptionWire{
+			Endpoint: sub.Endpoint, PublicKey: sub.PublicKey,
+			AuthToken: sub.AuthToken, ContentEncoding: sub.ContentEncoding,
+		}
 	}
-	data, _ := json.Marshal(wire) // The wire fields are all strings.
-	return Route{encoded: string(data), count: len(wire)}
+	return newRoute(wire)
 }
 
 // FromRecords builds a laravel-notification-channels/webpush route from stored PushSubscription records.
 func FromRecords(records ...PushSubscription) Route {
-	subs := make([]webpush.Subscription, len(records))
+	wire := make([]subscriptionWire, len(records))
 	for i, record := range records {
-		subs[i] = record.ToSubscription()
+		sub := record.ToSubscription()
+		wire[i] = subscriptionWire{
+			Endpoint: sub.Endpoint, PublicKey: sub.PublicKey,
+			AuthToken: sub.AuthToken, ContentEncoding: sub.ContentEncoding,
+		}
+		if record.ID > 0 {
+			wire[i].RecordID = record.ID
+			wire[i].OwnerType = record.SubscribableType
+			wire[i].OwnerID = record.SubscribableID
+			wire[i].Revision = record.revision()
+		}
 	}
-	return Subscriptions(subs...)
+	return newRoute(wire)
+}
+
+func newRoute(wire []subscriptionWire) Route {
+	if len(wire) == 0 {
+		return Route{}
+	}
+	data, _ := json.Marshal(wire)
+	return Route{encoded: string(data), count: len(wire)}
+}
+
+func (w subscriptionWire) subscription() webpush.Subscription {
+	return webpush.Subscription{
+		Endpoint: w.Endpoint, PublicKey: w.PublicKey,
+		AuthToken: w.AuthToken, ContentEncoding: w.ContentEncoding,
+	}
 }
 
 // IsZero reports whether laravel-notification-channels/webpush WebPushChannel should skip delivery.
@@ -55,43 +83,55 @@ func (r Route) IsZero() bool { return r.count == 0 }
 
 // Subscriptions returns a copy of the laravel-notification-channels/webpush destinations.
 func (r Route) Subscriptions() []webpush.Subscription {
+	wire := r.entries()
+	if len(wire) == 0 {
+		return nil
+	}
+	subs := make([]webpush.Subscription, len(wire))
+	for i, entry := range wire {
+		subs[i] = entry.subscription()
+	}
+	return subs
+}
+
+func (r Route) entries() []subscriptionWire {
 	if r.IsZero() {
 		return nil
 	}
 	var wire []subscriptionWire
 	_ = json.Unmarshal([]byte(r.encoded), &wire) // Routes always hold canonical JSON.
-	subs := make([]webpush.Subscription, len(wire))
-	for i, sub := range wire {
-		subs[i] = webpush.Subscription(sub)
-	}
-	return subs
+	return wire
 }
 
-// MarshalJSON preserves laravel-notification-channels/webpush delivery credentials for queued jobs.
-func (r Route) MarshalJSON() ([]byte, error) {
+// MarshalJSON emits the PHP WebPushChannel destination count for diagnostics.
+func (r Route) MarshalJSON() ([]byte, error) { return json.Marshal(r.String()) }
+
+// MarshalQueueJSON preserves the private PHP WebPushChannel destinations for queued delivery.
+func (r Route) MarshalQueueJSON() ([]byte, error) {
 	if r.IsZero() {
 		return []byte("[]"), nil
 	}
 	return []byte(r.encoded), nil
 }
 
-// UnmarshalJSON restores the laravel-notification-channels/webpush destinations for a queued job.
-func (r *Route) UnmarshalJSON(data []byte) error {
+// UnmarshalQueueJSON restores the private PHP WebPushChannel destinations for queued delivery.
+func (r *Route) UnmarshalQueueJSON(data []byte) error {
 	var wire []subscriptionWire
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return webpush.ErrInvalidEndpoint
 	}
-	subs := make([]webpush.Subscription, len(wire))
-	for i, sub := range wire {
+	for _, sub := range wire {
 		if sub.Endpoint == "" || len(sub.Endpoint) > webpush.MaxEndpointLength {
 			return webpush.ErrInvalidEndpoint
 		}
-		if sub.ContentEncoding != "" && !sub.ContentEncoding.IsValid() {
-			return webpush.ErrUnsupportedContentEncoding
+		if sub.RecordID < 0 || (sub.RecordID > 0) != (sub.Revision != "") ||
+			(sub.RecordID == 0 && (sub.OwnerType != "" || sub.OwnerID != "")) {
+			return ErrInvalidConfig
 		}
-		subs[i] = webpush.Subscription(sub)
+		// Delivery validates encoding and keys per subscription so a historical
+		// malformed record cannot prevent the rest of the route from being sent.
 	}
-	*r = Subscriptions(subs...)
+	*r = newRoute(wire)
 	return nil
 }
 
@@ -109,5 +149,6 @@ func (r Route) LogValue() slog.Value { return slog.StringValue(r.String()) }
 
 // Notifiable supplies the route equivalent to laravel-notification-channels/webpush routeNotificationForWebPush.
 type Notifiable interface {
+	// WebPushRoute provides the PHP routeNotificationForWebPush() destinations.
 	WebPushRoute() Route
 }

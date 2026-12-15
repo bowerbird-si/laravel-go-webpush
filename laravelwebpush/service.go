@@ -2,6 +2,7 @@ package laravelwebpush
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 // Sender sends a batch as minishlink/web-push WebPush::flush does. Reports
 // identify each attempted subscription by its endpoint.
 type Sender interface {
+	// Send delivers the batch as PHP WebPush::flush does.
 	Send(ctx context.Context, subs []webpush.Subscription, payload []byte, opts webpush.SendOptions) ([]webpush.MessageSentReport, error)
 }
 
@@ -27,11 +29,12 @@ func (s clientSender) Send(ctx context.Context, subs []webpush.Subscription, pay
 // Service holds the Laravel equivalent of the laravel-notification-channels/webpush
 // WebPushServiceProvider singleton. Retrieve it with From or TryFrom.
 type Service struct {
-	client  *webpush.Client
-	sender  Sender
-	store   *SubscriptionStore
-	handler ReportHandler
-	cfg     Config
+	client   *webpush.Client
+	sender   Sender
+	store    *SubscriptionStore
+	verifier SubscriptionVerifier
+	handler  ReportHandler
+	cfg      Config
 }
 
 // From returns the laravel-notification-channels/webpush service from ctx, panicking if missing.
@@ -75,10 +78,7 @@ func (s *Service) Send(ctx context.Context, route Route, msg webpush.PayloadMess
 	if s == nil || s.sender == nil {
 		return nil, ErrNotConfigured
 	}
-	if msg == nil {
-		return nil, webpush.ErrMessageValidationFailed
-	}
-	if err := msg.Validate(); err != nil {
+	if err := webpush.ValidateMessage(msg); err != nil {
 		return nil, err
 	}
 	payload, err := msg.Payload()
@@ -93,19 +93,56 @@ func (s *Service) Send(ctx context.Context, route Route, msg webpush.PayloadMess
 		return nil, err
 	}
 
-	subs := route.Subscriptions()
-	byEndpoint := make(map[string]webpush.Subscription, len(subs))
-	for i, sub := range subs {
-		sub = channelSubscription(sub)
-		subs[i] = sub
-		if _, exists := byEndpoint[sub.Endpoint]; !exists {
-			byEndpoint[sub.Endpoint] = sub
+	entries := route.entries()
+	subs := make([]webpush.Subscription, 0, len(entries))
+	type attempt struct {
+		sub       webpush.Subscription
+		record    PushSubscription
+		ambiguous bool
+	}
+	byEndpoint := make(map[string]attempt, len(entries))
+	for _, entry := range entries {
+		sub := channelSubscription(entry.subscription())
+		var record PushSubscription
+		if entry.RecordID > 0 {
+			if s.verifier == nil {
+				continue
+			}
+			current, ok, err := s.verifier.VerifyRecord(ctx, entry.RecordID, entry.OwnerType, entry.OwnerID, entry.Endpoint, entry.Revision)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+			record, sub = current, current.ToSubscription()
 		}
+		subs = append(subs, sub)
+		if prior, exists := byEndpoint[sub.Endpoint]; !exists {
+			byEndpoint[sub.Endpoint] = attempt{sub: sub, record: record}
+		} else if prior.sub != sub || prior.record != record {
+			// A custom sender can report only the endpoint. If attempts to the
+			// same endpoint differ, there is no safe row to prune.
+			prior.ambiguous = true
+			byEndpoint[sub.Endpoint] = prior
+		}
+	}
+	if len(subs) == 0 {
+		return nil, nil
 	}
 	reports, firstErr := s.sender.Send(ctx, subs, payload, opts)
 	for _, report := range reports {
-		if sub, ok := byEndpoint[report.Endpoint]; ok {
-			if err := s.handler.HandleReport(ctx, report, sub, msg); err != nil && firstErr == nil {
+		if sent, ok := byEndpoint[report.Endpoint]; ok {
+			var err error
+			switch handler := s.handler.(type) {
+			case interface {
+				handleReport(context.Context, webpush.MessageSentReport, webpush.Subscription, webpush.PayloadMessage, PushSubscription, bool) error
+			}:
+				err = handler.handleReport(ctx, report, sent.sub, msg, sent.record, !sent.ambiguous)
+			case ReportHandler:
+				err = handler.HandleReport(ctx, report, sent.sub, msg)
+			}
+			if err != nil && firstErr == nil {
 				firstErr = err
 			}
 		}
@@ -126,3 +163,9 @@ func (s Service) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, s.String
 
 // LogValue gives the readiness of the laravel-notification-channels/webpush service.
 func (s Service) LogValue() slog.Value { return slog.StringValue(s.String()) }
+
+// MarshalText redacts the credentials of the PHP WebPushServiceProvider service.
+func (s Service) MarshalText() ([]byte, error) { return []byte(s.String()), nil }
+
+// MarshalJSON reports readiness of the PHP WebPushServiceProvider service.
+func (s Service) MarshalJSON() ([]byte, error) { return json.Marshal(s.String()) }

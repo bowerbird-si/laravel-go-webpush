@@ -217,7 +217,14 @@ var blockedPrefixes = [...]netip.Prefix{
 	netip.MustParsePrefix("240.0.0.0/4"),
 	netip.MustParsePrefix("64:ff9b::/96"),
 	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("100:0:0:1::/64"),
+	netip.MustParsePrefix("2001::/23"),
 	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("5f00::/16"),
+	netip.MustParsePrefix("fec0::/10"),
 }
 
 func isBlockedIP(ip netip.Addr) bool {
@@ -235,6 +242,14 @@ func isBlockedIP(ip netip.Addr) bool {
 
 func newSafeDialContext(connectTimeout time.Duration) func(context.Context, string, string) (net.Conn, error) {
 	dialer := net.Dialer{Timeout: connectTimeout}
+	return safeDialContext(connectTimeout, net.DefaultResolver.LookupIPAddr, dialer.DialContext)
+}
+
+func safeDialContext(
+	connectTimeout time.Duration,
+	lookup func(context.Context, string) ([]net.IPAddr, error),
+	dial func(context.Context, string, string) (net.Conn, error),
+) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 		defer cancel()
@@ -246,7 +261,7 @@ func newSafeDialContext(connectTimeout time.Duration) func(context.Context, stri
 		if name == "localhost" || strings.HasSuffix(name, ".localhost") {
 			return nil, ErrEndpointBlocked
 		}
-		resolved, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		resolved, err := lookup(ctx, host)
 		if err != nil || len(resolved) == 0 {
 			return nil, ErrEndpointBlocked
 		}
@@ -257,7 +272,7 @@ func newSafeDialContext(connectTimeout time.Duration) func(context.Context, stri
 			}
 		}
 		for _, address := range resolved {
-			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(address.IP.String(), port))
+			conn, err := dial(ctx, network, net.JoinHostPort(address.IP.String(), port))
 			if err == nil {
 				return conn, nil
 			}

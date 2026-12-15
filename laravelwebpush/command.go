@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	webpush "github.com/bowerbird-si/laravel-go-webpush"
 	laravel "go.laravel.com"
@@ -49,6 +51,11 @@ func (g *VapidKeysGenerateCommand) Run(ctx context.Context, c *console.Console) 
 	if path == "" {
 		path = ".env"
 	}
+	unlock, err := lockEnvFile(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	data, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return errors.New("laravelwebpush: could not read the environment file")
@@ -65,6 +72,34 @@ func (g *VapidKeysGenerateCommand) Run(ctx context.Context, c *console.Console) 
 		}
 	}
 	return writeEnvFile(path, updated)
+}
+
+func lockEnvFile(ctx context.Context, path string) (func(), error) {
+	// Bound contention so a lock left by an interrupted process fails with
+	// an error even when the caller supplied a context with no deadline.
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	lock := path + ".lock"
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		file, err := os.OpenFile(lock, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err == nil {
+			_ = file.Close()
+			return func() { _ = os.Remove(lock) }, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, errors.New("laravelwebpush: could not lock the environment file")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("laravelwebpush: could not lock the environment file: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 func replaceVAPIDKeys(data string, keys webpush.VAPIDKeyPair) (string, bool) {

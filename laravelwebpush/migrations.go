@@ -24,11 +24,13 @@ func Migration(tableName string) db.Migration {
 			conn := db.From(ctx)
 			return conn.Schema().Create(ctx, tableName, func(table *db.Blueprint) {
 				table.ID()
-				table.String("subscribable_type")
-				table.String("subscribable_id")
+				ownerType := table.String("subscribable_type")
+				ownerID := table.String("subscribable_id")
 				table.Index("subscribable_type", "subscribable_id").Name(prefix + "_owner")
 				endpoint := table.String("endpoint").Length(webpush.MaxEndpointLength)
 				if conn.Dialect() == db.MySQL || conn.Dialect() == db.MariaDB {
+					ownerType.Charset("utf8mb4").Collation("utf8mb4_bin")
+					ownerID.Charset("utf8mb4").Collation("utf8mb4_bin")
 					endpoint.Charset("ascii").Collation("ascii_bin")
 				}
 				table.Unique("endpoint").Name(prefix + "_endpoint")

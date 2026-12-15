@@ -78,9 +78,9 @@ app, err := laravel.New(laravel.Options{
 msg, err := laravelwebpush.FromDeclarativeMessage(
 	webpush.NewDeclarativeMessage().
 		Title("System update").
-		Navigate("https://example.com/updates/9").
+		Navigate("https://app.example.com/updates/9").
 		Body("Version 2 is live").
-		Action("Open", "open_update", "https://example.com/updates/9").
+		Action("Open", "open_update", "https://app.example.com/updates/9").
 		Mutable(true).
 		Silent(false),
 )

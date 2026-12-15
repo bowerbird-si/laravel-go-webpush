@@ -183,11 +183,24 @@ func TestPHPVAPID(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertPHP(t, map[string]any{
-				"ok": true, "subject": key.Subject(), "public_key_b64": key.PublicKeyBase64URL(),
-				"private_key_b64": base64URL.EncodeToString(key.rawPrivateKey), "public_key_len": len(key.rawPublicKey),
-				"private_key_len": len(key.rawPrivateKey),
-			}, c.Expected)
+			expected := decodePHP[struct {
+				Subject string
+				Public  string `json:"public_key_b64"`
+				Length  int    `json:"public_key_len"`
+			}](t, c.Expected)
+			public := decodeVector(t, key.PublicKeyBase64URL())
+			if key.Subject() != expected.Subject || key.PublicKeyBase64URL() != expected.Public || len(public) != expected.Length {
+				t.Fatal("PHP VAPID identity differs")
+			}
+			now := time.Unix(1800000000, 0)
+			headers, err := VAPIDHeadersAt(now, testOrigin, key, EncodingAES128GCM, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			claims, err := VerifyVAPIDJWT(tokenFromHeader(headers["Authorization"]), public, testOrigin, now)
+			if err != nil || claims.Sub != expected.Subject {
+				t.Fatalf("VAPID signing round trip: %v", err)
+			}
 			if len(cfg.PEM) != 0 {
 				path := t.TempDir() + "/vapid.pem"
 				if err := os.WriteFile(path, cfg.PEM, 0600); err != nil {
@@ -494,6 +507,17 @@ func testPHPReport(t *testing.T, c phpCase) {
 		"success": report.IsSuccess(), "expired": report.IsSubscriptionExpired(), "status_code": status,
 		"reason": reason, "endpoint": testOrigin + strings.TrimPrefix(report.Endpoint, server.URL),
 	}, c.Expected)
+	diagnostic, err := report.MarshalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedJSON, err := json.Marshal(map[string]any{
+		"success": report.IsSuccess(), "expired": report.IsSubscriptionExpired(),
+		"reason": report.Reason, "endpoint": server.URL, "payload": "",
+	})
+	if err != nil || !bytes.Equal(diagnostic, expectedJSON) {
+		t.Fatal("unexpected report diagnostic JSON contract")
+	}
 }
 
 func testPHPBatch(t *testing.T, c phpCase) {

@@ -51,11 +51,12 @@ func (p *Package) Register(app *laravel.Registrar) error {
 		}
 		store.connection = cfg.DatabaseConnection
 	}
+	deleter := cfg.Store
+	databaseConfigured := database.URL != "" || database.WriteURL != ""
+	if deleter == nil && databaseConfigured {
+		deleter = store
+	}
 	if cfg.ReportHandler == nil {
-		deleter := cfg.Store
-		if deleter == nil && (database.URL != "" || database.WriteURL != "") {
-			deleter = store
-		}
 		cfg.ReportHandler = DefaultReportHandler{Store: deleter}
 	}
 	svc, err := buildService(cfg, appCfg.App.Env)
@@ -63,6 +64,10 @@ func (p *Package) Register(app *laravel.Registrar) error {
 		return err
 	}
 	svc.store = store
+	svc.verifier, _ = cfg.Store.(SubscriptionVerifier)
+	if svc.verifier == nil && databaseConfigured {
+		svc.verifier = store
+	}
 	app.Services(svc)
 	app.NotificationChannels(Channel)
 	app.Commands(&VapidKeysGenerateCommand{})
@@ -84,13 +89,12 @@ func buildService(cfg Config, env config.Environment) (*Service, error) {
 		}
 	}
 	svc := &Service{cfg: cfg.summary(), client: cfg.Client, sender: cfg.Sender, handler: cfg.ReportHandler}
-	hasCredentials := cfg.VAPIDPEMFile != "" || (cfg.VAPIDPublicKey != "" && cfg.VAPIDPrivateKey != "")
-	if !hasCredentials {
+	if cfg.VAPIDPEMFile == "" && (cfg.VAPIDPublicKey != "") != (cfg.VAPIDPrivateKey != "") {
+		return nil, fmt.Errorf("%w: configure both VAPID keys", ErrInvalidConfig)
+	}
+	if cfg.VAPIDPEMFile == "" && cfg.VAPIDPublicKey == "" {
 		if env == config.Production {
 			return nil, ErrNotConfigured
-		}
-		if cfg.VAPIDPublicKey != "" || cfg.VAPIDPrivateKey != "" {
-			return nil, fmt.Errorf("%w: configure both VAPID keys", ErrInvalidConfig)
 		}
 		if svc.sender == nil && svc.client != nil {
 			svc.sender = clientSender{client: svc.client}

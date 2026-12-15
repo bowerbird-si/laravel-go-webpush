@@ -40,7 +40,7 @@ Additional code-only fields on `laravelwebpush.Config`:
 | `Client` | `nil` | Supplies a pre-built `*webpush.Client`. Loopback test clients are rejected outside `APP_ENV=testing`. |
 | `Sender` | `nil` | Overrides delivery transport (for example `laravelwebpush.NewFake()`). Test fakes are rejected outside `APP_ENV=testing`. |
 | `ReportHandler` | `DefaultReportHandler` | Custom handler invoked for each `webpush.MessageSentReport`. |
-| `Store` | configured `SubscriptionStore` when DB is set | `SubscriptionDeleter` called by `DefaultReportHandler` on HTTP 404 or 410. |
+| `Store` | configured `SubscriptionStore` when DB is set | Store used to verify queued records and to prune an expired record on HTTP 404 or 410. Custom stores opt in through `SubscriptionVerifier` and `ConditionalSubscriptionDeleter`. |
 | `RegisterMigrations` | `true` | Registers `laravelwebpush.Migration(cfg.TableName)` with Laravel's migrator. Set `false` if you manage the table yourself. |
 
 ## Production startup checks
@@ -48,11 +48,18 @@ Additional code-only fields on `laravelwebpush.Config`:
 When `APP_ENV=production`:
 
 - Missing VAPID credentials fail `Package.Register` with `laravelwebpush.ErrNotConfigured`.
-- Supplying only one of `VAPID_PUBLIC_KEY` or `VAPID_PRIVATE_KEY` without `VAPID_PEM_FILE` fails with `laravelwebpush.ErrInvalidConfig`.
 - A mismatched public/private key pair fails with `webpush.ErrKeyMismatch` (wrapped by `ErrInvalidConfig`).
 - Installing a `Fake` sender or a `WithLoopbackTesting` client fails with `laravelwebpush.ErrInvalidConfig`.
 
+In every environment, supplying only one of `VAPID_PUBLIC_KEY` or `VAPID_PRIVATE_KEY` without `VAPID_PEM_FILE` fails with `laravelwebpush.ErrInvalidConfig`.
+
 In non-production environments without VAPID credentials, `Package.Register` succeeds so local apps and tests that do not send pushes can boot; calling `Service.Client()` or `Service.Send(...)` returns `laravelwebpush.ErrNotConfigured`.
+
+## Expired subscription cleanup
+
+Routes built with `FromRecords` are checked against the configured store before delivery. The default report handler prunes a 404 or 410 only when the stored record still matches the subscription that was sent. The database and memory stores support both operations.
+
+`OneSubscription` and `Subscriptions` create ad-hoc routes. They skip automatic expiry cleanup by default. To opt in to endpoint-only deletion, configure `DefaultReportHandler{Store: store, AllowUnboundEndpointDelete: true}` or supply a custom `ReportHandler`.
 
 ## Core client options
 

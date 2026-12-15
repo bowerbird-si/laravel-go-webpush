@@ -15,8 +15,6 @@ type MessageSentReport struct {
 	Endpoint string
 	// StatusCode is the HTTP status from minishlink/web-push MessageSentReport::getResponse.
 	StatusCode int
-	// Success reports delivery as in minishlink/web-push MessageSentReport::isSuccess.
-	Success bool
 	// Reason is a safe description of the result from minishlink/web-push MessageSentReport::getReason.
 	Reason string
 	// ResponseBody holds the bounded response from minishlink/web-push MessageSentReport::getResponseContent.

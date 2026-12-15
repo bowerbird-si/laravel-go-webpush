@@ -11,7 +11,9 @@ import (
 // sends a payloadless push. Use the constructors to snapshot message builders
 // for synchronous or queued delivery.
 type ChannelMessage struct {
-	Body    []byte              `json:"payload"`
+	// Body holds a snapshot of the PHP WebPushMessageInterface::toArray() payload.
+	Body []byte `json:"payload"`
+	// Options holds the PHP WebPushMessageInterface::getOptions() overrides.
 	Options webpush.SendOptions `json:"options"`
 }
 

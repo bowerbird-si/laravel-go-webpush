@@ -2,6 +2,10 @@ package laravelwebpush
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"sync"
@@ -19,8 +23,10 @@ type Fake struct {
 
 // Delivery records the subscriptions and message passed to a minishlink/web-push WebPush batch.
 type Delivery struct {
+	// Subscriptions are the recipients passed to the PHP WebPush::flush equivalent.
 	Subscriptions []webpush.Subscription
-	Message       ChannelMessage
+	// Message is the message passed to the PHP WebPush::flush equivalent.
+	Message ChannelMessage
 }
 
 // NewFake creates a minishlink/web-push fake with positional HTTP statuses
@@ -45,8 +51,7 @@ func (f *Fake) Send(ctx context.Context, subs []webpush.Subscription, payload []
 			status = f.statuses[i]
 		}
 		report := webpush.MessageSentReport{Endpoint: sub.Endpoint, StatusCode: status, Reason: http.StatusText(status)}
-		report.Success = report.IsSuccess()
-		if report.Success {
+		if report.IsSuccess() {
 			report.Reason = "OK"
 		}
 		reports[i] = report
@@ -68,3 +73,28 @@ func (f *Fake) Deliveries() []Delivery {
 func cloneDelivery(d Delivery) Delivery {
 	return Delivery{slices.Clone(d.Subscriptions), ChannelMessage{slices.Clone(d.Message.Body), d.Message.SendOptions()}}
 }
+
+// String summarizes the minishlink/web-push WebPush test store by count.
+func (f *Fake) String() string {
+	if f == nil {
+		return "Fake{Count:0}"
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return fmt.Sprintf("Fake{Count:%d}", len(f.calls))
+}
+
+// GoString redacts minishlink/web-push WebPush test data in Go syntax.
+func (f *Fake) GoString() string { return f.String() }
+
+// Format redacts minishlink/web-push WebPush test data across formatting verbs.
+func (f *Fake) Format(fm fmt.State, _ rune) { _, _ = io.WriteString(fm, f.String()) }
+
+// LogValue redacts minishlink/web-push WebPush test data in structured logs.
+func (f *Fake) LogValue() slog.Value { return slog.StringValue(f.String()) }
+
+// MarshalText redacts minishlink/web-push WebPush test data in text.
+func (f *Fake) MarshalText() ([]byte, error) { return []byte(f.String()), nil }
+
+// MarshalJSON redacts minishlink/web-push WebPush test data in diagnostic JSON.
+func (f *Fake) MarshalJSON() ([]byte, error) { return json.Marshal(f.String()) }

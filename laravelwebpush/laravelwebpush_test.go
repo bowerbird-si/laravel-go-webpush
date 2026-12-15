@@ -144,6 +144,8 @@ func TestProductionConfiguration(t *testing.T) {
 		want error
 	}{
 		{"missing_keys", New(), ErrNotConfigured},
+		{"missing_private_key", New(func(cfg *Config) { cfg.VAPIDPublicKey = keys.PublicKey }), ErrInvalidConfig},
+		{"missing_public_key", New(func(cfg *Config) { cfg.VAPIDPrivateKey = keys.PrivateKey }), ErrInvalidConfig},
 		{"fake", New(func(cfg *Config) { cfg.Sender = &Fake{} }), ErrInvalidConfig},
 		{"invalid_table", New(func(cfg *Config) { cfg.TableName = "push_subscriptions;invalid" }), ErrInvalidTableName},
 		{"valid", New(func(cfg *Config) {
@@ -458,39 +460,98 @@ func TestAdapterRedaction(t *testing.T) {
 	record := subscriptionRecord(1, "type", "owner-id-marker", sub, time.Now(), time.Now())
 	msg := ChannelMessage{Body: []byte("message-body-marker")}
 	report := webpush.MessageSentReport{StatusCode: 404, ResponseBody: []byte("response-body-marker")}
-	var logged bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&logged, nil))
-	var output strings.Builder
-	for _, v := range []any{cfg, svc, route, record, NotificationSent{report, sub, msg}, NotificationFailed{report, sub, msg}} {
-		fmt.Fprintf(&output, "%v %+v %#v %s %q %x", v, v, v, v, v, v)
-		logger.Info("diagnostics", "value", v)
-	}
-	js, err := json.Marshal(cfg)
-	if err != nil {
+	fake := &Fake{}
+	if _, err := fake.Send(t.Context(), []webpush.Subscription{sub}, msg.Body, msg.Options); err != nil {
 		t.Fatal(err)
 	}
-	txt, err := cfg.MarshalText()
-	if err != nil {
-		t.Fatal(err)
-	}
-	output.WriteString(logged.String() + string(js) + string(txt))
-	for _, secret := range []string{
-		"private-path", sub.PublicKey, sub.AuthToken, cfg.VAPIDSubject, cfg.VAPIDPublicKey,
-		cfg.VAPIDPrivateKey, cfg.VAPIDPEMFile, record.SubscribableID, "message-body-marker", "response-body-marker",
-	} {
-		if strings.Contains(output.String(), secret) {
-			t.Fatal("formatter leaked sensitive data")
+	store := &MemoryStore{rows: map[string]PushSubscription{sub.Endpoint: record}}
+	cfg.Store, cfg.Sender = store, fake
+	svc.cfg, svc.sender, svc.verifier = cfg, fake, store
+	for _, v := range []any{cfg, svc, route, record, NotificationSent{report, sub, msg}, NotificationFailed{report, sub, msg}, store, fake} {
+		var logged bytes.Buffer
+		slog.New(slog.NewJSONHandler(&logged, nil)).Info("diagnostics", "value", v)
+		js, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		output := fmt.Sprintf("%v %+v %#v %s", v, v, v, v) + logged.String() + string(js)
+		if m, ok := v.(interface{ MarshalText() ([]byte, error) }); ok {
+			txt, err := m.MarshalText()
+			if err != nil {
+				t.Fatal(err)
+			}
+			output += string(txt)
+		}
+		for _, secret := range []string{
+			"private-path", sub.PublicKey, sub.AuthToken, cfg.VAPIDSubject, cfg.VAPIDPublicKey,
+			cfg.VAPIDPrivateKey, cfg.VAPIDPEMFile, record.SubscribableID, "message-body-marker", "response-body-marker",
+		} {
+			encoded, err := json.Marshal([]byte(secret))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(output, secret) || strings.Contains(output, string(encoded[1:len(encoded)-1])) {
+				t.Fatalf("%T leaked sensitive data", v)
+			}
 		}
 	}
-	for i, original := range []Route{{}, route, Subscriptions(sub, sub)} {
-		j, err := json.Marshal(original)
+	for i, original := range []Route{{}, route, Subscriptions(sub, sub), FromRecords(record)} {
+		j, err := original.MarshalQueueJSON()
 		if err != nil {
 			t.Fatal(err)
 		}
 		var decoded Route
-		if err := json.Unmarshal(j, &decoded); err != nil || decoded != original ||
+		if err := decoded.UnmarshalQueueJSON(j); err != nil || decoded != original ||
 			!slices.Equal(decoded.Subscriptions(), original.Subscriptions()) {
-			t.Fatalf("route %d failed JSON round trip: %v", i, err)
+			t.Fatalf("route %d failed private JSON round trip: %v", i, err)
 		}
+	}
+}
+
+func TestConcurrentVAPIDProvisioning(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.App.Env = config.Production
+	keys := keysFor(t)
+	app, err := laravel.New(laravel.Options{
+		Config: cfg, Env: config.NewEnv(nil),
+		Packages: []laravel.Package{New(func(cfg *Config) {
+			cfg.VAPIDSubject, cfg.VAPIDPublicKey, cfg.VAPIDPrivateKey = sampleSubject, keys.PublicKey, keys.PrivateKey
+		})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	path := filepath.Join(t.TempDir(), ".env")
+	ctx := app.Context(t.Context())
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-start
+			cmd := &VapidKeysGenerateCommand{envPath: path}
+			results <- cmd.Run(ctx, console.New(nil, io.Discard, io.Discard))
+		}()
+	}
+	close(start)
+	succeeded := 0
+	for range 2 {
+		if err := <-results; err == nil {
+			succeeded++
+		} else if err.Error() != "laravelwebpush: existing VAPID keys were preserved" {
+			t.Fatalf("unexpected provisioning error: %v", err)
+		}
+	}
+	if succeeded != 1 {
+		t.Fatalf("got %d writes, want one", succeeded)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifyEnvKeys(t, string(data))
+	if _, err := os.Stat(path + ".lock"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("provisioning left a lock file: %v", err)
 	}
 }

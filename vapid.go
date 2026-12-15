@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -22,6 +23,9 @@ import (
 )
 
 const (
+	maxVAPIDTokenLength  = 4096
+	vapidSignatureLength = 86 // Base64URL length of an unpadded 64-byte signature.
+
 	// DefaultVAPIDExpiration matches the 12-hour lifetime in minishlink/web-push VAPID::getVapidHeaders.
 	DefaultVAPIDExpiration = 12 * time.Hour
 	// MaxVAPIDExpiration is the RFC 8292 upper bound for claims from minishlink/web-push VAPID.
@@ -67,11 +71,10 @@ type VAPIDConfig struct {
 
 // ValidatedVAPID holds the signing identity from minishlink/web-push VAPID::validate.
 type ValidatedVAPID struct {
-	key           *ecdsa.PrivateKey
-	subject       string
-	rawPublicKey  []byte
-	rawPrivateKey []byte
-	fingerprint   [32]byte
+	key          *ecdsa.PrivateKey
+	subject      string
+	rawPublicKey []byte
+	fingerprint  [32]byte
 }
 
 // Subject returns the contact URI used by minishlink/web-push VAPID::getVapidHeaders.
@@ -89,7 +92,19 @@ func ValidateVAPIDSubject(subject string) error {
 	if err != nil {
 		return ErrInvalidSubject
 	}
-	if u.Scheme == "mailto" && u.Opaque != "" && !strings.Contains(subject, "#") {
+	if u.Scheme == "mailto" {
+		local, domain, ok := strings.Cut(u.Opaque, "@")
+		if !ok || local == "" || !strings.Contains(domain, ".") || strings.HasSuffix(domain, ".") ||
+			!validDNSName(domain) || strings.ContainsAny(subject, "?#") {
+			return ErrInvalidSubject
+		}
+		for _, atom := range strings.Split(local, ".") {
+			if atom == "" || strings.ContainsFunc(atom, func(r rune) bool {
+				return r > 127 || !(isASCIIAlnum(byte(r)) || strings.ContainsRune("!$&'*+-=_^`{|}~", r))
+			}) {
+				return ErrInvalidSubject
+			}
+		}
 		return nil
 	}
 	httpsContact, _, _ := strings.Cut(subject, "#")
@@ -159,14 +174,13 @@ func ValidateVAPID(cfg VAPIDConfig) (*ValidatedVAPID, error) {
 			return nil, ErrKeyMismatch
 		}
 	}
-	private := ecdhKey.Bytes()
 	h := sha256.New()
 	h.Write([]byte(cfg.Subject))
+	h.Write([]byte{0})
 	h.Write(public)
-	h.Write(private)
 	var fingerprint [32]byte
 	h.Sum(fingerprint[:0])
-	return &ValidatedVAPID{key, cfg.Subject, public, private, fingerprint}, nil
+	return &ValidatedVAPID{key, cfg.Subject, public, fingerprint}, nil
 }
 
 func parseVAPIDPEM(raw []byte) (*ecdsa.PrivateKey, error) {
@@ -180,6 +194,10 @@ func parseVAPIDPEM(raw []byte) (*ecdsa.PrivateKey, error) {
 	}
 	defer clear(block.Bytes)
 	if len(bytes.TrimSpace(rest)) != 0 || len(block.Headers) != 0 {
+		return nil, ErrInvalidPEM
+	}
+	var der asn1.RawValue
+	if trailing, err := asn1.Unmarshal(block.Bytes, &der); err != nil || len(trailing) != 0 {
 		return nil, ErrInvalidPEM
 	}
 	var parsed any
@@ -256,6 +274,9 @@ func VAPIDHeadersAt(now time.Time, audience string, vapid *ValidatedVAPID, encod
 	}
 	const header = `{"typ":"JWT","alg":"ES256"}`
 	input := base64URL.EncodeToString([]byte(header)) + "." + base64URL.EncodeToString(bytes.TrimSuffix(claims.Bytes(), []byte{'\n'}))
+	if len(input)+1+vapidSignatureLength > maxVAPIDTokenLength {
+		return nil, ErrInvalidVAPIDToken
+	}
 	hash := sha256.Sum256([]byte(input))
 	r, s, err := ecdsa.Sign(rand.Reader, vapid.key, hash[:])
 	if err != nil {
@@ -274,7 +295,7 @@ func VAPIDHeadersAt(now time.Time, audience string, vapid *ValidatedVAPID, encod
 
 // VerifyVAPIDJWT verifies the ES256 token and claims from minishlink/web-push VAPID::getVapidHeaders.
 func VerifyVAPIDJWT(token string, publicKey []byte, expectedAudience string, now time.Time) (VAPIDClaims, error) {
-	if !validAudience(expectedAudience) || strings.ContainsAny(token, "\r\n") || strings.Count(token, ".") != 2 {
+	if len(token) > maxVAPIDTokenLength || !validAudience(expectedAudience) || strings.ContainsAny(token, "\r\n") || strings.Count(token, ".") != 2 {
 		return VAPIDClaims{}, ErrInvalidVAPIDToken
 	}
 	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), publicKey)
@@ -283,6 +304,9 @@ func VerifyVAPIDJWT(token string, publicKey []byte, expectedAudience string, now
 	}
 	headerPart, rest, _ := strings.Cut(token, ".")
 	payload, signature, _ := strings.Cut(rest, ".")
+	if len(signature) != vapidSignatureLength {
+		return VAPIDClaims{}, ErrInvalidVAPIDToken
+	}
 	sigBytes, err := base64URL.DecodeString(signature)
 	if err != nil || len(sigBytes) != 64 {
 		return VAPIDClaims{}, ErrInvalidVAPIDToken
@@ -308,7 +332,7 @@ func VerifyVAPIDJWT(token string, publicKey []byte, expectedAudience string, now
 		*expiration <= now.Unix() || *expiration > now.Add(MaxVAPIDExpiration).Unix() {
 		return VAPIDClaims{}, ErrInvalidVAPIDToken
 	}
-	if subject, ok := values["sub"]; ok && json.Unmarshal(subject, &claims.Sub) != nil {
+	if subject, ok := values["sub"]; ok && (json.Unmarshal(subject, &claims.Sub) != nil || ValidateVAPIDSubject(claims.Sub) != nil) {
 		return VAPIDClaims{}, ErrInvalidVAPIDToken
 	}
 	claims.Exp = *expiration

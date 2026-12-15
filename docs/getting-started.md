@@ -44,7 +44,7 @@ func main() {
 	_, _ = rand.Read(auth)
 
 	sub, err := webpush.NewSubscription(
-		"https://push.example.com/subscription",
+		"https://app.example.com/subscription",
 		base64.RawURLEncoding.EncodeToString(browser.PublicKey().Bytes()),
 		base64.RawURLEncoding.EncodeToString(auth),
 		webpush.EncodingAES128GCM,
@@ -86,11 +86,16 @@ app, err := laravel.New(laravel.Options{
 })
 ```
 
-Generate VAPID keys once and write them into `.env` (or print them with `-show`):
+Generate VAPID keys once during setup or deployment, before the first `APP_ENV=production` boot. The default command writes them to a mode-`0600` `.env` file:
 
 ```shellscript
-go run . webpush:vapid
-go run . webpush:vapid -show
+APP_ENV=local go run . webpush:vapid
+```
+
+Use `-show` to load the keys into a separate secret store. **The `-show` flag prints the secret private key to stdout.** Run it outside shared terminals and captured build logs.
+
+```shellscript
+APP_ENV=local go run . webpush:vapid -show
 ```
 
 Set `VAPID_SUBJECT` in `.env` (or leave it empty to fall back to `APP_URL`):

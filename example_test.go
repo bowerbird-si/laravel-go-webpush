@@ -24,7 +24,7 @@ func Example() {
 	}
 	auth := make([]byte, 16)
 	rand.Read(auth)
-	sub, err := webpush.NewSubscription("https://push.example.com/subscription",
+	sub, err := webpush.NewSubscription("https://app.example.com/subscription",
 		base64.RawURLEncoding.EncodeToString(browser.PublicKey().Bytes()),
 		base64.RawURLEncoding.EncodeToString(auth), webpush.EncodingAES128GCM)
 	if err != nil {

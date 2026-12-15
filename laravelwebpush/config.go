@@ -22,21 +22,37 @@ var tableIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 // Config holds laravel-notification-channels/webpush settings. New reads the
 // environment before applying configure callbacks.
 type Config struct {
-	VAPIDSubject       string
-	VAPIDPublicKey     string
-	VAPIDPrivateKey    string
-	VAPIDPEMFile       string
-	TableName          string
+	// VAPIDSubject sets the PHP webpush.vapid.subject setting.
+	VAPIDSubject string
+	// VAPIDPublicKey sets the PHP webpush.vapid.public_key setting.
+	VAPIDPublicKey string
+	// VAPIDPrivateKey sets the PHP webpush.vapid.private_key setting.
+	VAPIDPrivateKey string
+	// VAPIDPEMFile sets the PHP webpush.vapid.pem_file setting.
+	VAPIDPEMFile string
+	// TableName sets the PHP webpush.table_name setting.
+	TableName string
+	// DatabaseConnection sets the PHP webpush.database_connection setting.
 	DatabaseConnection string
-	AutomaticPadding   int
-	ReuseVAPIDHeaders  bool
-	Timeout            time.Duration
-	ConnectTimeout     time.Duration
-	MaxResponseBytes   int
-	Client             *webpush.Client
-	Sender             Sender
-	ReportHandler      ReportHandler
-	Store              SubscriptionDeleter
+	// AutomaticPadding sets the PHP webpush.automatic_padding setting in bytes.
+	AutomaticPadding int
+	// ReuseVAPIDHeaders configures the PHP WebPush::setReuseVAPIDHeaders() behavior.
+	ReuseVAPIDHeaders bool
+	// Timeout configures the overall request timeout from PHP webpush.client_options.
+	Timeout time.Duration
+	// ConnectTimeout configures the connection timeout from PHP webpush.client_options.
+	ConnectTimeout time.Duration
+	// MaxResponseBytes bounds the response body available through the PHP MessageSentReport equivalent.
+	MaxResponseBytes int
+	// Client provides the equivalent of the PHP WebPushServiceProvider client singleton.
+	Client *webpush.Client
+	// Sender overrides the equivalent of the PHP WebPush::flush delivery operation.
+	Sender Sender
+	// ReportHandler overrides the equivalent of the PHP ReportHandlerInterface binding.
+	ReportHandler ReportHandler
+	// Store overrides storage used by the PHP ReportHandler and HasPushSubscriptions equivalents.
+	Store SubscriptionDeleter
+	// RegisterMigrations registers the Go equivalent of the PHP push_subscriptions migration.
 	RegisterMigrations bool
 }
 

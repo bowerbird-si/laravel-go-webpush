@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -76,7 +77,7 @@ func TestFlushDeliveryReports(t *testing.T) {
 	}
 	for i, report := range reports {
 		if <-seen != i || report.StatusCode != statuses[i] || report.IsSuccess() != (i == 0) ||
-			report.Success != (i == 0) || report.IsSubscriptionExpired() != (i == 1 || i == 2) {
+			report.IsSubscriptionExpired() != (i == 1 || i == 2) {
 			t.Errorf("unexpected report at index %d: %v", i, report)
 		}
 		switch i {
@@ -247,7 +248,7 @@ func TestPrepareRequestLegacyAndMessageOptions(t *testing.T) {
 }
 
 func TestSendBatchKeepsQueueIsolated(t *testing.T) {
-	requests := make(chan string, 3)
+	requests := make(chan string, 4)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests <- r.URL.Path
 		w.WriteHeader(http.StatusCreated)
@@ -255,32 +256,59 @@ func TestSendBatchKeepsQueueIsolated(t *testing.T) {
 	defer server.Close()
 	client := testClient(t, WithLoopbackTesting(server.Client()))
 	pending := testSubscription(server.URL + "/sub/pending")
-	immediate := testSubscription(server.URL + "/sub/immediate")
+	first := testSubscription(server.URL + "/sub/first")
+	second := testSubscription(server.URL + "/sub/second")
+	bad := testSubscription(server.URL + "/sub/malformed")
+	bad.AuthToken = "invalid"
 	if err := client.QueueNotification(pending, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	bad := testSubscription("https://push.example.com/sub/outside-loopback")
-	if reports, err := client.SendBatch(t.Context(), []Subscription{immediate, bad}, nil, nil, nil); err == nil || len(reports) > 0 {
-		t.Fatalf("invalid batch was delivered: %v", err)
+	reports, err := client.SendBatch(t.Context(), []Subscription{first, bad, second}, []byte("alert"), nil, nil)
+	if err != nil || len(reports) != 3 || reports[0].Endpoint != first.Endpoint ||
+		reports[0].StatusCode != 201 || reports[1].Endpoint != bad.Endpoint || reports[1].IsSuccess() ||
+		!errors.Is(reports[1].Err, ErrInvalidAuthToken) || reports[2].Endpoint != second.Endpoint ||
+		reports[2].StatusCode != 201 || client.CountPending() != 1 {
+		t.Fatalf("isolated batch delivery failed: %v %v", reports, err)
 	}
-	report, err := client.SendBatch(t.Context(), []Subscription{immediate}, nil, nil, nil)
-	if err != nil || len(report) != 1 || report[0].Endpoint != immediate.Endpoint || client.CountPending() != 1 {
-		t.Fatalf("isolated batch delivery failed: %v", err)
-	}
-	report, err = client.Flush(t.Context(), 0)
-	if err != nil || len(report) != 1 || report[0].Endpoint != pending.Endpoint || client.CountPending() != 0 {
+	reports, err = client.Flush(t.Context(), 0)
+	if err != nil || len(reports) != 1 || reports[0].Endpoint != pending.Endpoint || client.CountPending() != 0 {
 		t.Fatalf("original queue flush failed: %v", err)
 	}
 	close(requests)
-	i := 0
-	want := []string{"/sub/immediate", "/sub/pending"}
+	var got []string
 	for request := range requests {
-		if i >= len(want) || request != want[i] {
-			t.Fatalf("unexpected request %q at offset %d", request, i)
-		}
-		i++
+		got = append(got, request)
 	}
-	if i != len(want) {
-		t.Fatalf("got %d requests, want %d", i, len(want))
+	if want := []string{"/sub/first", "/sub/second", "/sub/pending"}; !slices.Equal(got, want) {
+		t.Fatalf("requests = %v, want %v", got, want)
+	}
+}
+
+func TestSendOneKeepsQueueIsolated(t *testing.T) {
+	seen := make(chan string, 3)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.URL.Path
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer server.Close()
+	client := testClient(t, WithLoopbackTesting(server.Client()))
+	if err := client.QueueNotification(testSubscription(server.URL+"/pending"), nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	report, err := client.SendOne(t.Context(), testSubscription(server.URL+"/now"), nil, nil, nil)
+	if err != nil || !report.IsSuccess() || client.CountPending() != 1 || len(seen) != 1 || <-seen != "/now" {
+		t.Fatalf("SendOne did not isolate delivery: %v, %v", report, err)
+	}
+	if reports, err := client.Flush(t.Context(), 0); err != nil || len(reports) != 1 ||
+		!reports[0].IsSuccess() || len(seen) != 1 || <-seen != "/pending" {
+		t.Fatalf("pending notification was not flushed: %v", err)
+	}
+}
+
+func TestSendOneRejectsPayloadWithoutKeys(t *testing.T) {
+	client := testClient(t)
+	sub := Subscription{Endpoint: testOrigin}
+	if report, err := client.SendOne(t.Context(), sub, []byte("alert"), nil, nil); !errors.Is(err, ErrInvalidPublicKey) || report.IsSuccess() {
+		t.Fatalf("payload without browser keys: %v, %v", report, err)
 	}
 }

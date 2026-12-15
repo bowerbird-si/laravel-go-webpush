@@ -3,6 +3,10 @@ package laravelwebpush
 import (
 	"cmp"
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -102,3 +106,56 @@ func (s *MemoryStore) DeleteByEndpoint(ctx context.Context, endpoint string) err
 	delete(s.rows, endpoint)
 	return nil
 }
+
+// VerifyRecord checks the in-memory PHP PushSubscription against its queued owner, endpoint and revision.
+func (s *MemoryStore) VerifyRecord(ctx context.Context, id int64, ownerType, ownerID, endpoint, revision string) (PushSubscription, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return PushSubscription{}, false, err
+	}
+	record, ok := s.rows[endpoint]
+	if !ok || !record.matchesRoute(id, ownerType, ownerID, endpoint, revision) {
+		return PushSubscription{}, false, nil
+	}
+	return record, true, nil
+}
+
+// CompareAndDelete prunes an in-memory PHP PushSubscription only if it still matches the attempted delivery.
+func (s *MemoryStore) CompareAndDelete(ctx context.Context, prior PushSubscription) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if record, ok := s.rows[prior.Endpoint]; !ok || !record.matchesRecord(prior) {
+		return false, nil
+	}
+	delete(s.rows, prior.Endpoint)
+	return true, nil
+}
+
+// String summarizes the laravel-notification-channels/webpush PushSubscription test store by count.
+func (s *MemoryStore) String() string {
+	if s == nil {
+		return "MemoryStore{Count:0}"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return fmt.Sprintf("MemoryStore{Count:%d}", len(s.rows))
+}
+
+// GoString redacts laravel-notification-channels/webpush PushSubscription test data in Go syntax.
+func (s *MemoryStore) GoString() string { return s.String() }
+
+// Format redacts laravel-notification-channels/webpush PushSubscription test data across formatting verbs.
+func (s *MemoryStore) Format(fm fmt.State, _ rune) { _, _ = io.WriteString(fm, s.String()) }
+
+// LogValue redacts laravel-notification-channels/webpush PushSubscription test data in structured logs.
+func (s *MemoryStore) LogValue() slog.Value { return slog.StringValue(s.String()) }
+
+// MarshalText redacts laravel-notification-channels/webpush PushSubscription test data in text.
+func (s *MemoryStore) MarshalText() ([]byte, error) { return []byte(s.String()), nil }
+
+// MarshalJSON redacts laravel-notification-channels/webpush PushSubscription test data in diagnostic JSON.
+func (s *MemoryStore) MarshalJSON() ([]byte, error) { return json.Marshal(s.String()) }

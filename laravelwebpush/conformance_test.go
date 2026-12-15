@@ -7,12 +7,16 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 
 	webpush "github.com/bowerbird-si/laravel-go-webpush"
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/laraveltest"
 	"go.laravel.com/notification"
 )
 
@@ -128,7 +132,8 @@ func subscriptionLifecycle(t *testing.T, ctx context.Context, store lifecycleSto
 		return rec
 	}
 	created := update(ownerA, sub)
-	sub.ContentEncoding, sub.PublicKey, sub.AuthToken = webpush.EncodingAESGCM, "synthetic-public", "synthetic-auth"
+	sub, _ = browserFor(t, sub.Endpoint)
+	sub.ContentEncoding = webpush.EncodingAESGCM
 	updated := update(ownerA, sub)
 	countAfterUpdate := len(list(ownerA))
 	if err := store.DeleteSubscription(ctx, ownerType, ownerB, sub.Endpoint); err != nil {
@@ -193,27 +198,28 @@ func channelOutcomes(t *testing.T) map[string]any {
 	events := []map[string]any{}
 	app := appFor(t, New(func(cfg *Config) { cfg.Sender, cfg.Store = fake, store }), collectChannelEvents(&events)...)
 	ctx := app.Context()
-	var subs []webpush.Subscription
+	var routeRecords []PushSubscription
 	for _, path := range []string{"ok", "not-found", "gone", "server-err"} {
 		sub, _ := browserFor(t, "https://push.example.com/sub/"+path)
-		subs = append(subs, sub)
-		if _, err := store.UpdateSubscription(ctx, "user", "1", sub); err != nil {
+		record, err := store.UpdateSubscription(ctx, "user", "1", sub)
+		if err != nil {
 			t.Fatal(err)
 		}
+		routeRecords = append(routeRecords, record)
 	}
 	msg, err := FromMessage(webpush.NewMessage().Title("Alert"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	reports, err := From(ctx).Send(ctx, Subscriptions(subs...), msg)
+	reports, err := From(ctx).Send(ctx, FromRecords(routeRecords...), msg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reports) != len(subs) {
-		t.Fatalf("got %d reports, want %d", len(reports), len(subs))
+	if len(reports) != len(routeRecords) {
+		t.Fatalf("got %d reports, want %d", len(reports), len(routeRecords))
 	}
 	calls := fake.Deliveries()
-	if len(calls) != 1 || len(calls[0].Subscriptions) != len(subs) {
+	if len(calls) != 1 || len(calls[0].Subscriptions) != len(routeRecords) {
 		t.Fatal("did not send every subscription in one batch")
 	}
 	records, err := store.SubscriptionsFor(ctx, "user", "1")
@@ -267,5 +273,53 @@ func channelDeclarative(t *testing.T) map[string]any {
 	return map[string]any{
 		"report_count": len(reports), "content_type": req.Header.Get("Content-Type"),
 		"content_encoding": req.Header.Get("Content-Encoding"), "events": events,
+	}
+}
+
+func TestStorageConnectionSelection(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.Database.Default = "default"
+	dir := t.TempDir()
+	cfg.Database.Connections = map[string]config.Connection{
+		"default": {URL: "sqlite:" + filepath.Join(dir, "default.db")},
+		"push":    {URL: "sqlite:" + filepath.Join(dir, "push.db")},
+	}
+	for _, override := range []string{"", "push"} {
+		env := config.NewEnv(map[string]string{"WEBPUSH_DB_CONNECTION": override})
+		app, err := laravel.New(laravel.Options{
+			Config: cfg, Env: env, Drivers: []db.Driver{sqlite.Driver}, Packages: []laravel.Package{New()},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = app.Close() })
+		ctx := app.Context(t.Context())
+		for _, name := range []string{"default", "push"} {
+			conn := db.Connection(ctx, name)
+			exists, err := db.From(conn).Schema().HasTable(conn, DefaultTableName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !exists {
+				if err := Migration(DefaultTableName).Run(conn); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		endpoint := sampleEndpoint + "/write-" + override
+		if _, err := From(ctx).Store().UpdateSubscription(ctx, "user", "1", webpush.Subscription{Endpoint: endpoint}); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"default", "push"} {
+			conn := db.Connection(ctx, name)
+			count, err := db.Table(DefaultTableName).WhereEq("endpoint", endpoint).Count(conn)
+			want := 0
+			if override == name || override == "" && name == "default" {
+				want = 1
+			}
+			if err != nil || count != want {
+				t.Fatalf("override %q: connection %q has %d rows, want %d: %v", override, name, count, want, err)
+			}
+		}
 	}
 }

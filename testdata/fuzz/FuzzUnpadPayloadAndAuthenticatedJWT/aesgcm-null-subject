@@ -1,0 +1,5 @@
+go test fuzz v1
+[]byte("\x00\x02\x00\x00alert")
+bool(true)
+string("{\"alg\":\"ES256\"}")
+string("{\"aud\":\"https://push.example.com\",\"exp\":1800000060,\"sub\":null}")

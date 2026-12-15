@@ -162,6 +162,17 @@ func DeterministicEncrypt(paddedPayload []byte, userPublicKey, userAuthToken str
 	}, nil
 }
 
+// ValidateSubscriptionKeys checks the P-256 point and auth secret used by
+// minishlink/web-push Encryption::encrypt. Two empty strings allow a payloadless subscription.
+func ValidateSubscriptionKeys(publicKey, authToken string) error {
+	if publicKey == "" && authToken == "" {
+		return nil
+	}
+	_, secret, err := subscriptionKeys(publicKey, authToken)
+	clear(secret)
+	return err
+}
+
 func subscriptionKeys(rawPublic, rawAuth string) (*ecdh.PublicKey, []byte, error) {
 	if len(rawPublic) > 88 {
 		return nil, nil, ErrInvalidPublicKey

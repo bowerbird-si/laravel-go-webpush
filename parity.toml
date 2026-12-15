@@ -184,7 +184,7 @@ tests = [
 
 [[ability]]
 id = "vapid.header_reuse"
-upstream = "Minishlink\\WebPush\\WebPush::setReuseVAPIDHeaders() / getReuseVAPIDHeaders() caching per-origin VAPID headers during flush"
+upstream = "Minishlink\\WebPush\\WebPush per-origin VAPID header reuse during flush"
 status = "covered"
 core = false
 tests = [
@@ -233,12 +233,13 @@ core = true
 tests = [
   "security_test.go::TestEndpointSSRFValidation",
   "security_test.go::TestDialRejectsBlockedAddresses",
+  "security_test.go::TestSafeDialValidatesWholeDNSAnswerAndFallsBack",
   "security_test.go::TestRedirectDoesNotLeakJWT",
 ]
 
 [[ability]]
 id = "delivery.queue_and_flush"
-upstream = "Minishlink\\WebPush\\WebPush::queueNotification(), countPendingNotifications(), sendOneNotification() and flush(?batchSize)"
+upstream = "Minishlink\\WebPush\\WebPush::queueNotification(), countPendingNotifications() and flush(?batchSize)"
 status = "covered"
 core = true
 tests = [
@@ -259,7 +260,7 @@ tests = [
 
 [[ability]]
 id = "delivery.default_options"
-upstream = "Minishlink\\WebPush\\WebPush::setDefaultOptions(), getDefaultOptions(), setAutomaticPadding(), getAutomaticPadding() and isAutomaticPadding()"
+upstream = "Minishlink\\WebPush\\WebPush default options and automatic padding values"
 status = "covered"
 core = true
 tests = [
@@ -270,7 +271,7 @@ tests = [
 
 [[ability]]
 id = "report.status_and_expiry"
-upstream = "Minishlink\\WebPush\\MessageSentReport (isSuccess, isSubscriptionExpired on 404/410, reason, endpoint, response content, JSON serialization)"
+upstream = "Minishlink\\WebPush\\MessageSentReport (isSuccess, isSubscriptionExpired on 404/410, reason, endpoint and bounded response content for core delivery reporting)"
 status = "covered"
 core = true
 tests = [
@@ -351,7 +352,7 @@ tests = [
 
 [[ability]]
 id = "config.storage_and_client"
-upstream = "config('webpush.table_name', 'database_connection', 'automatic_padding', 'client_options', 'model')"
+upstream = "config('webpush.table_name', 'database_connection', 'automatic_padding')"
 status = "covered"
 core = true
 tests = [
@@ -359,6 +360,7 @@ tests = [
   "testdata/conformance/channel.json#config-webpush-defaults",
   "laravelwebpush/laravelwebpush_test.go::TestPackageRegister",
   "laravelwebpush/laravelwebpush_test.go::TestSubscriptionStores",
+  "laravelwebpush/conformance_test.go::TestStorageConnectionSelection",
 ]
 
 [[ability]]
@@ -431,3 +433,53 @@ upstream = "NotificationChannels\\WebPush\\WebPushServiceProvider publishing con
 status = "diverged"
 core = false
 reason = "Laravel for Go registers migrations and configuration directly through Package.Register and environment variables rather than publishing PHP stub files via vendor:publish."
+
+
+[[ability]]
+id = "delivery.send_one_queue_isolation"
+upstream = "Minishlink\\WebPush\\WebPush::sendOneNotification()"
+status = "diverged"
+core = false
+reason = "SendOne delivers exactly the supplied notification and leaves any pending queue for an explicit Flush."
+tests = ["client_test.go::TestSendOneKeepsQueueIsolated"]
+
+[[ability]]
+id = "delivery.payload_without_keys"
+upstream = "Minishlink\\WebPush\\WebPush::prepare() with payload and missing subscription keys"
+status = "diverged"
+core = false
+reason = "PHP sends an empty push in this case. Go fails closed with ErrInvalidPublicKey or ErrInvalidAuthToken. Pass a nil payload for an intentional empty push."
+tests = ["client_test.go::TestSendOneRejectsPayloadWithoutKeys"]
+
+[[ability]]
+id = "report.raw_psr7_and_json"
+upstream = "Minishlink\\WebPush\\MessageSentReport::getRequest(), getResponse(), getRequestPayload() and jsonSerialize()"
+status = "diverged"
+core = false
+reason = "Go exposes delivery status and bounded ResponseBody instead of raw PSR-7 messages and request payload. Diagnostic JSON keeps the PHP field names with an origin-only endpoint and an empty payload."
+tests = ["conformance_test.go::TestPHPDelivery", "security_test.go::TestSecretRedaction"]
+
+[[ability]]
+id = "utils.php_helpers"
+upstream = "Minishlink\\WebPush\\Utils::safeStrlen(), serializePublicKeyFromJWK(), Notification and mutable WebPush default setters"
+status = "diverged"
+core = false
+reason = "Go uses len on bytes and crypto/ecdh for P-256 point serialization. SendOptions, VAPIDConfig and NewClient options replace Notification and mutable default setters. Empty Urgency and Topic inherit client defaults."
+
+[[ability]]
+id = "storage.eloquent_model_and_upgrade_migration"
+upstream = "NotificationChannels\\WebPush\\PushSubscription::subscribable(), the model and client_options settings, and the 500-to-1024 endpoint migration"
+status = "diverged"
+core = false
+reason = "SubscriptionStore uses typed records in place of Eloquent models and morph relations. Config, Client and Sender replace Guzzle client_options. Go registers a fresh 1024-character migration. Existing databases need a schema upgrade managed by the application."
+
+[[ability]]
+id = "channel.stale_routes_and_expiry"
+upstream = "NotificationChannels\\WebPush\\WebPushChannel and ReportHandler delivery and endpoint-based expiry cleanup"
+status = "diverged"
+core = false
+reason = "Queued store-backed routes are reverified before delivery. Atomic compare-and-delete prunes an expired record only when it still matches the attempted delivery. Ad-hoc routes require explicit opt-in for endpoint-only deletion."
+tests = [
+  "laravelwebpush/store_security_test.go::TestQueuedRecordReverification",
+  "laravelwebpush/store_security_test.go::TestConditionalExpiryCleanup",
+]

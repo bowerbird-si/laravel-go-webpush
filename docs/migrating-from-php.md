@@ -104,8 +104,26 @@ func (OrderReady) Messages(any) (notification.Messages, error) {
 
 ### Recorded parity divergences
 
-1. **Runtime extension checks (`utils.requirements`):** `Utils::checkRequirement*()` checks PHP extensions (`curl`, `mbstring`, `openssl`, `gmp`/`bcmath`). Go compiles cryptography and HTTP directly from the standard library, so no runtime extension probe is needed.
-2. **Publishing stub files (`provider.publish_assets`):** PHP publishes `config/webpush.php` and `.stub` migration files with `vendor:publish`. Laravel for Go configures packages through environment variables and `laravelwebpush.New(...)` callbacks, and registers `laravelwebpush.Migration(cfg.TableName)` directly in `Package.Register`.
+- `utils.requirements` uses the Go standard library for cryptography and HTTP. There are no PHP extensions to install or probe.
+- `provider.publish_assets` registers configurations and migrations through `laravelwebpush.New` and `Package.Register`. Configure the app with environment variables or a Go callback.
+- `delivery.send_one_queue_isolation` sends only the notification passed to `SendOne`. PHP's `sendOneNotification()` queues and flushes. Call `Flush` separately to send pending Go notifications.
+- `delivery.payload_without_keys` returns `ErrInvalidPublicKey` or `ErrInvalidAuthToken` for a payload without usable browser keys. PHP sends an empty push in this case. Pass a nil payload to request an empty push in Go.
+- `report.raw_psr7_and_json` uses `IsSuccess()` and `IsSubscriptionExpired()`, a status code, and a bounded `ResponseBody`. PHP's `getRequest()` and `getResponse()` return PSR-7 messages and `getRequestPayload()` exposes the request payload. Go provides no raw PSR-7 getters or payload getter. Its diagnostic JSON retains the `success`, `expired`, `reason`, `endpoint`, and `payload` keys, with only the origin in `endpoint` and an empty `payload`.
+- `utils.php_helpers` uses `len` on bytes in place of `Utils::safeStrlen()` and `ecdh.P256().NewPublicKey` with an uncompressed point in place of `serializePublicKeyFromJWK()`. Use `SendOptions` and `VAPIDConfig` in place of the PHP `Notification` wrapper. Configure defaults, padding, and VAPID header reuse when constructing a client. Empty per-message `Urgency` and `Topic` inherit client defaults. To omit these headers, configure the client with empty defaults.
+- `storage.eloquent_model_and_upgrade_migration` uses typed `PushSubscription` records in place of the configurable Eloquent `model` class. Resolve the polymorphic owner in app code using `SubscribableType` and `SubscribableID` in place of calling `subscribable()`. Use typed `Config`, `Client`, or `Sender` options in place of the Guzzle `client_options` array. Go registers a fresh 1,024-character migration. Reuse an existing table by following the steps below.
+- `channel.stale_routes_and_expiry` checks that a stored record still belongs to the same owner and has the same revision before delivery. Build routes with `FromRecords` to get this check and atomic expiry cleanup. Ad-hoc routes skip expiry deletion by default. Set `DefaultReportHandler.AllowUnboundEndpointDelete` explicitly or supply a custom report handler when your application owns that policy.
+
+### Reusing an existing PHP subscription table
+
+Set `RegisterMigrations = false` and point `WEBPUSH_DB_TABLE` and `WEBPUSH_DB_CONNECTION` at the existing table. Keep the unique index on `endpoint`. If the column still has the legacy 500-character limit, apply a schema migration first. For example, on MySQL or MariaDB:
+
+```sql
+ALTER TABLE push_subscriptions
+  MODIFY endpoint VARCHAR(1024) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  MODIFY subscribable_type VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL;
+```
+
+For a string `subscribable_id` on MySQL or MariaDB, use `utf8mb4_bin` while keeping the existing length and constraints. For PostgreSQL use `ALTER TABLE push_subscriptions ALTER COLUMN endpoint TYPE VARCHAR(1024)`. SQLite ignores lengths declared on `VARCHAR`. If the table has a separate length check, update it as part of rebuilding the table. Preserve the owner index and use the same owner type and ID strings that the PHP application stored.
 
 ### Security hardening behaviour
 

@@ -2,7 +2,10 @@ package webpush
 
 import (
 	"bytes"
+	"context"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -49,12 +53,129 @@ func TestEndpointSSRFValidation(t *testing.T) {
 
 func TestDialRejectsBlockedAddresses(t *testing.T) {
 	dial := newSafeDialContext(time.Second)
-	for _, addr := range []string{"127.0.0.1:80", "[::ffff:169.254.169.254]:80", "localhost:80", "100.64.0.1:80"} {
-		if conn, err := dial(t.Context(), "tcp", addr); !errors.Is(err, ErrEndpointBlocked) {
+	for _, address := range []string{"127.0.0.1", "::ffff:169.254.169.254", "localhost", "100.64.0.1"} {
+		if conn, err := dial(t.Context(), "tcp", net.JoinHostPort(address, "443")); !errors.Is(err, ErrEndpointBlocked) {
 			if conn != nil {
 				_ = conn.Close()
 			}
 			t.Fatalf("unsafe address was not blocked: %v", err)
+		}
+	}
+	for _, address := range []string{
+		"100::1", "100:0:0:1::1", "2001::1", "2001:2::1", "2001:20::1", "2001:db8::1",
+		"2002:a00:1::1", "3fff::1", "5f00::1", "64:ff9b::a00:1", "64:ff9b:1::1", "fec0::1",
+	} {
+		addr := net.JoinHostPort(address, "443")
+		if _, err := ValidateEndpoint("https://" + addr); !errors.Is(err, ErrEndpointBlocked) {
+			t.Errorf("URL validation accepted special-purpose address %s: %v", address, err)
+		}
+		if conn, err := dial(t.Context(), "tcp", addr); !errors.Is(err, ErrEndpointBlocked) {
+			if conn != nil {
+				_ = conn.Close()
+			}
+			t.Errorf("dialer accepted special-purpose address %s: %v", address, err)
+		}
+	}
+}
+
+func TestSafeDialValidatesWholeDNSAnswerAndFallsBack(t *testing.T) {
+	publicV6 := net.ParseIP("2606:4700::1111")
+	publicV4 := net.ParseIP("8.8.8.8")
+	for _, test := range []struct {
+		name string
+		ips  []net.IP
+		want []string
+		err  error
+	}{
+		{"mixed", []net.IP{publicV6, net.ParseIP("2001:2::1"), publicV4}, nil, ErrEndpointBlocked},
+		{"fallback", []net.IP{publicV6, publicV4}, []string{"[2606:4700::1111]:443", "8.8.8.8:443"}, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var actual []string
+			lookup := func(_ context.Context, host string) ([]net.IPAddr, error) {
+				if host != "app.example.com" {
+					t.Fatalf("lookup got unexpected hostname %q", host)
+				}
+				var addresses []net.IPAddr
+				for _, ip := range test.ips {
+					addresses = append(addresses, net.IPAddr{IP: ip})
+				}
+				return addresses, nil
+			}
+			dial := func(_ context.Context, _, addr string) (net.Conn, error) {
+				actual = append(actual, addr)
+				if addr == "[2606:4700::1111]:443" {
+					return nil, errors.New("synthetic IPv6 connection failure")
+				}
+				client, server := net.Pipe()
+				t.Cleanup(func() { _ = server.Close() })
+				return client, nil
+			}
+			conn, err := safeDialContext(time.Second, lookup, dial)(t.Context(), "tcp", "app.example.com:443")
+			if conn != nil {
+				defer conn.Close()
+			}
+			if !errors.Is(err, test.err) || (conn == nil) != (err != nil) || !slices.Equal(actual, test.want) {
+				t.Fatalf("dial attempts %v and error %v, want %v and %v", actual, err, test.want, test.err)
+			}
+		})
+	}
+}
+
+func TestVAPIDRejectsInvalidSubjectsAndJWTs(t *testing.T) {
+	for _, subject := range []string{
+		"mailto:notifications", "mailto:@example.com", "mailto:notifications@", "mailto:a@b@example.com",
+		"mailto:a@example..com", "mailto:a@-example.com", "mailto:a@example", "mailto:a@example.com?subject=demo",
+		"mailto:nötifications@example.com", "mailto:a%0a@example.com", "mailto:a..b@example.com",
+	} {
+		if err := ValidateVAPIDSubject(subject); !errors.Is(err, ErrInvalidSubject) {
+			t.Fatalf("accepted malformed VAPID contact URI %q", subject)
+		}
+	}
+	vapid, err := ValidateVAPID(testVAPIDConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1800000000, 0)
+	const header = `{"typ":"JWT","alg":"ES256"}`
+	claims := fmt.Sprintf(`{"aud":%q,"exp":%d`, testOrigin, now.Unix()+600)
+	for _, subject := range []string{`null`, `{}`, `""`, `"mailto:bad"`, `"http://app.example.com"`} {
+		token := signTestJWT(t, vapid.key, header, claims+`,"sub":`+subject+"}")
+		if _, err := VerifyVAPIDJWT(token, vapid.rawPublicKey, testOrigin, now); !errors.Is(err, ErrInvalidVAPIDToken) {
+			t.Fatalf("authenticated JWT accepted invalid subject claim %s", subject)
+		}
+	}
+	valid := signTestJWT(t, vapid.key, header, claims+"}")
+	oversized := signTestJWT(t, vapid.key, header, claims+`,"padding":"`+strings.Repeat("x", 4096)+`"}`)
+	for _, token := range []string{oversized, valid + "A", valid[:len(valid)-1]} {
+		if _, err := VerifyVAPIDJWT(token, vapid.rawPublicKey, testOrigin, now); !errors.Is(err, ErrInvalidVAPIDToken) {
+			t.Fatal("JWT length validation failed")
+		}
+	}
+	if _, err := VerifyVAPIDJWT(valid, vapid.rawPublicKey, testOrigin, now); err != nil {
+		t.Fatalf("optional subject was required: %v", err)
+	}
+}
+
+func TestVAPIDPEMRejectsTrailingDER(t *testing.T) {
+	vapid, err := ValidateVAPID(testVAPIDConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []struct {
+		label   string
+		marshal func() ([]byte, error)
+	}{
+		{"PRIVATE KEY", func() ([]byte, error) { return x509.MarshalPKCS8PrivateKey(vapid.key) }},
+		{"EC PRIVATE KEY", func() ([]byte, error) { return x509.MarshalECPrivateKey(vapid.key) }},
+	} {
+		der, err := format.marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		withTrailing := pem.EncodeToMemory(&pem.Block{Type: format.label, Bytes: append(der, 0)})
+		if _, err := ValidateVAPID(VAPIDConfig{Subject: testSubject, PEM: withTrailing}); !errors.Is(err, ErrInvalidPEM) {
+			t.Fatalf("accepted trailing DER in %s", format.label)
 		}
 	}
 }
