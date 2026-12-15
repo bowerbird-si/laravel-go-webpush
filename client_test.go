@@ -312,3 +312,20 @@ func TestSendOneRejectsPayloadWithoutKeys(t *testing.T) {
 		t.Fatalf("payload without browser keys: %v, %v", report, err)
 	}
 }
+
+func TestSendBatchSharedValidationErrors(t *testing.T) {
+	client := testClient(t)
+	sub := testSubscription(testOrigin + "/sub/1")
+	oversized := bytes.Repeat([]byte("a"), MaxPayloadLength+1)
+	if _, err := client.SendBatch(t.Context(), []Subscription{sub}, oversized, nil, nil); !errors.Is(err, ErrPayloadTooLarge) {
+		t.Fatalf("expected ErrPayloadTooLarge, got %v", err)
+	}
+	negTTL := -1
+	if _, err := client.SendBatch(t.Context(), []Subscription{sub}, nil, &SendOptions{TTL: &negTTL}, nil); !errors.Is(err, ErrInvalidTTL) {
+		t.Fatalf("expected ErrInvalidTTL, got %v", err)
+	}
+	badAuth := VAPIDConfig{Subject: "ftp://invalid.example.com"}
+	if _, err := client.SendBatch(t.Context(), []Subscription{sub}, nil, nil, &badAuth); !errors.Is(err, ErrInvalidSubject) {
+		t.Fatalf("expected ErrInvalidSubject, got %v", err)
+	}
+}

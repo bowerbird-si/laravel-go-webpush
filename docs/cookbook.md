@@ -66,7 +66,7 @@ app, err := laravel.New(laravel.Options{
 })
 ```
 
-**How it works and pitfalls:** `DefaultReportHandler` runs for each subscription report returned in the batch. On HTTP 404 or 410, it calls `Store.DeleteByEndpoint(ctx, sub.Endpoint)` before dispatching `NotificationFailed`. Remote HTTP failures do not cause `Channel` to return an error, so a single expired device never aborts delivery to the user's other devices.
+**How it works and pitfalls:** `DefaultReportHandler` runs for each subscription report returned in the batch. For store-backed routes built with `FromRecords`, HTTP 404 or 410 performs an atomic compare-and-delete against the exact stored record ID, owner, and revision before dispatching `NotificationFailed` so a delayed failure never removes a transferred or refreshed subscription. Ad-hoc routes built without `FromRecords` skip automatic deletion unless `DefaultReportHandler.AllowUnboundEndpointDelete` is set. Remote HTTP failures do not cause `Channel` to return an error, so a single expired device never aborts delivery to the user's other devices.
 
 ## Recipe 2: Send a W3C Declarative Web Push message
 

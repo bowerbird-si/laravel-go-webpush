@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/json"
 	"encoding/pem"
@@ -204,6 +205,19 @@ func parseVAPIDPEM(raw []byte) (*ecdsa.PrivateKey, error) {
 	var err error
 	switch block.Type {
 	case "PRIVATE KEY":
+		var pkcs8 struct {
+			Version    int
+			Algo       pkix.AlgorithmIdentifier
+			PrivateKey []byte
+		}
+		if rest, parseErr := asn1.Unmarshal(block.Bytes, &pkcs8); parseErr != nil || len(rest) != 0 {
+			return nil, ErrInvalidPEM
+		}
+		defer clear(pkcs8.PrivateKey)
+		var inner asn1.RawValue
+		if rest, parseErr := asn1.Unmarshal(pkcs8.PrivateKey, &inner); parseErr != nil || len(rest) != 0 {
+			return nil, ErrInvalidPEM
+		}
 		parsed, err = x509.ParsePKCS8PrivateKey(block.Bytes)
 	case "EC PRIVATE KEY":
 		parsed, err = x509.ParseECPrivateKey(block.Bytes)

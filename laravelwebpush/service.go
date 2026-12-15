@@ -94,6 +94,19 @@ func (s *Service) Send(ctx context.Context, route Route, msg webpush.PayloadMess
 	}
 
 	entries := route.entries()
+	if _, isClient := s.sender.(clientSender); isClient && s.verifier != nil {
+		hasBound := false
+		for _, entry := range entries {
+			if entry.RecordID > 0 {
+				hasBound = true
+				break
+			}
+		}
+		if hasBound {
+			return s.sendBoundSequentially(ctx, entries, payload, opts, msg)
+		}
+	}
+
 	subs := make([]webpush.Subscription, 0, len(entries))
 	type attempt struct {
 		sub       webpush.Subscription
@@ -133,21 +146,55 @@ func (s *Service) Send(ctx context.Context, route Route, msg webpush.PayloadMess
 	reports, firstErr := s.sender.Send(ctx, subs, payload, opts)
 	for _, report := range reports {
 		if sent, ok := byEndpoint[report.Endpoint]; ok {
-			var err error
-			switch handler := s.handler.(type) {
-			case interface {
-				handleReport(context.Context, webpush.MessageSentReport, webpush.Subscription, webpush.PayloadMessage, PushSubscription, bool) error
-			}:
-				err = handler.handleReport(ctx, report, sent.sub, msg, sent.record, !sent.ambiguous)
-			case ReportHandler:
-				err = handler.HandleReport(ctx, report, sent.sub, msg)
-			}
-			if err != nil && firstErr == nil {
+			if err := s.dispatchReport(ctx, report, sent.sub, msg, sent.record, !sent.ambiguous); err != nil && firstErr == nil {
 				firstErr = err
 			}
 		}
 	}
 	return reports, firstErr
+}
+
+func (s *Service) sendBoundSequentially(ctx context.Context, entries []subscriptionWire, payload []byte, opts webpush.SendOptions, msg webpush.PayloadMessage) ([]webpush.MessageSentReport, error) {
+	var reports []webpush.MessageSentReport
+	var firstErr error
+	for _, entry := range entries {
+		sub := channelSubscription(entry.subscription())
+		var record PushSubscription
+		if entry.RecordID > 0 {
+			current, ok, err := s.verifier.VerifyRecord(ctx, entry.RecordID, entry.OwnerType, entry.OwnerID, entry.Endpoint, entry.Revision)
+			if err != nil {
+				return reports, err
+			}
+			if !ok {
+				continue
+			}
+			record, sub = current, current.ToSubscription()
+		}
+		batchReports, err := s.sender.Send(ctx, []webpush.Subscription{sub}, payload, opts)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		for _, report := range batchReports {
+			reports = append(reports, report)
+			if err := s.dispatchReport(ctx, report, sub, msg, record, true); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return reports, firstErr
+}
+
+func (s *Service) dispatchReport(ctx context.Context, report webpush.MessageSentReport, sub webpush.Subscription, msg webpush.PayloadMessage, record PushSubscription, allowPrune bool) error {
+	switch handler := s.handler.(type) {
+	case interface {
+		handleReport(context.Context, webpush.MessageSentReport, webpush.Subscription, webpush.PayloadMessage, PushSubscription, bool) error
+	}:
+		return handler.handleReport(ctx, report, sub, msg, record, allowPrune)
+	case ReportHandler:
+		return handler.HandleReport(ctx, report, sub, msg)
+	default:
+		return nil
+	}
 }
 
 // String gives the readiness of the laravel-notification-channels/webpush service.

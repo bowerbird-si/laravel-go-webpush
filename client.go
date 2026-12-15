@@ -639,15 +639,39 @@ func (c Client) MarshalText() ([]byte, error) { return []byte(c.String()), nil }
 func (c Client) MarshalJSON() ([]byte, error) { return json.Marshal(c.String()) }
 
 // SendBatch queues and flushes a single minishlink/web-push WebPush batch in
-// isolation from other batches and from notifications pending on c. Invalid
+// isolation from other batches and from notifications pending on c. Shared
+// payload, option, and VAPID validation failures return directly; invalid
 // subscriptions produce individual failure reports in input order.
 func (c *Client) SendBatch(ctx context.Context, subs []Subscription, payload []byte, opts *SendOptions, auth *VAPIDConfig) ([]MessageSentReport, error) {
+	if ctx == nil {
+		return nil, errRequestFailed
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(payload) > MaxPayloadLength {
+		return nil, ErrPayloadTooLarge
+	}
+	options := c.defaults
+	if opts != nil {
+		options = mergeOptions(options, *opts)
+	}
+	if err := options.validate(); err != nil {
+		return nil, err
+	}
 	batch := *c
+	if auth != nil {
+		vapid, err := ValidateVAPID(*auth)
+		if err != nil {
+			return nil, err
+		}
+		batch.vapid = vapid
+	}
 	batch.state = &clientState{cache: make(map[[32]byte]cachedHeaders)}
 	reports := make([]MessageSentReport, len(subs))
 	var queued []int
 	for i, sub := range subs {
-		if err := batch.QueueNotification(sub, payload, opts, auth); err != nil {
+		if err := batch.QueueNotification(sub, payload, opts, nil); err != nil {
 			reports[i] = failureReport(sub.Endpoint, err)
 			continue
 		}

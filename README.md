@@ -79,7 +79,7 @@ Follows [laravel-notification-channels/webpush](https://github.com/laravel-notif
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| full | 39 | 31 | 8 | 0 | 77 | 2026-12-15 |
+| full | 33 | 31 | 2 | 0 | 77 | 2026-12-15 |
 
 Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/laravel-go-webpush/blob/main/parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
@@ -88,12 +88,10 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 
 - `utils.requirements` uses Go's standard library for cryptography and HTTP. PHP runtime extension checks are unnecessary.
 - `provider.publish_assets` registers configuration and migrations directly in `Package.Register` in place of `vendor:publish`.
-- `delivery.send_one_queue_isolation` keeps existing pending notifications queued when `SendOne` sends a notification. Use `Flush` to deliver the pending queue.
-- `delivery.payload_without_keys` rejects a payload when browser keys are missing. Pass a nil payload to send an empty push.
-- `report.raw_psr7_and_json` exposes delivery status and a bounded response body. Go omits raw PSR-7 messages and request payloads. Diagnostic JSON contains the endpoint origin and an empty payload field.
-- `utils.php_helpers` uses Go's byte lengths, P-256 types, and typed constructor and send options in place of PHP helpers, the `Notification` class, and mutable default setters. Empty per-message `Urgency` and `Topic` inherit client defaults.
-- `storage.eloquent_model_and_upgrade_migration` uses typed records and client options. It creates a new 1,024-character endpoint column. When reusing a PHP table, apply any endpoint column upgrade yourself and set `RegisterMigrations = false`.
-- `channel.stale_routes_and_expiry` rechecks queued store-backed routes and prunes 404/410 responses only if the stored row still matches the delivery attempt. Ad-hoc routes require opt-in for endpoint-only cleanup.
+- `SendOne` keeps existing pending notifications queued (use `Flush` separately), and a non-nil payload without valid browser keys fails closed (pass `nil` for an empty push).
+- `MessageSentReport` exposes delivery status and a bounded `ResponseBody` without raw PSR-7 getters, and diagnostic JSON redacts endpoint paths and request payloads.
+- Go uses typed constructor/send options and typed `SubscriptionStore` records instead of PHP helper wrappers, Eloquent models, and Guzzle `client_options`. Empty per-message `Urgency`, `Topic`, and `ContentType` inherit client defaults. Go registers a fresh 1,024-character migration; set `RegisterMigrations = false` when reusing an existing PHP table.
+- Store-backed routes built with `FromRecords` re-verify owner and revision before delivery and perform atomic compare-and-delete on HTTP 404 or 410. Ad-hoc routes require opt-in for endpoint-only cleanup.
 
 Go also validates HTTPS endpoints, VAPID credentials, and legacy padding, and blocks redirects.
 
@@ -112,7 +110,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-webpush/blob/main/doc
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-49 tests · 77 PHP fixtures · 7 fuzz targets (counted by `kit readme`)
+50 tests · 77 PHP fixtures · 7 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

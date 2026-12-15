@@ -44,21 +44,22 @@ func Subscriptions(subs ...webpush.Subscription) Route {
 	return newRoute(wire)
 }
 
-// FromRecords builds a laravel-notification-channels/webpush route from stored PushSubscription records.
+// FromRecords builds a laravel-notification-channels/webpush route from stored
+// PushSubscription records. Records without a positive database ID are skipped
+// so unbound records cannot silently bypass store ownership verification.
 func FromRecords(records ...PushSubscription) Route {
-	wire := make([]subscriptionWire, len(records))
-	for i, record := range records {
+	wire := make([]subscriptionWire, 0, len(records))
+	for _, record := range records {
+		if record.ID <= 0 {
+			continue
+		}
 		sub := record.ToSubscription()
-		wire[i] = subscriptionWire{
+		wire = append(wire, subscriptionWire{
 			Endpoint: sub.Endpoint, PublicKey: sub.PublicKey,
 			AuthToken: sub.AuthToken, ContentEncoding: sub.ContentEncoding,
-		}
-		if record.ID > 0 {
-			wire[i].RecordID = record.ID
-			wire[i].OwnerType = record.SubscribableType
-			wire[i].OwnerID = record.SubscribableID
-			wire[i].Revision = record.revision()
-		}
+			RecordID: record.ID, OwnerType: record.SubscribableType,
+			OwnerID: record.SubscribableID, Revision: record.revision(),
+		})
 	}
 	return newRoute(wire)
 }
@@ -121,15 +122,12 @@ func (r *Route) UnmarshalQueueJSON(data []byte) error {
 		return webpush.ErrInvalidEndpoint
 	}
 	for _, sub := range wire {
-		if sub.Endpoint == "" || len(sub.Endpoint) > webpush.MaxEndpointLength {
-			return webpush.ErrInvalidEndpoint
-		}
 		if sub.RecordID < 0 || (sub.RecordID > 0) != (sub.Revision != "") ||
 			(sub.RecordID == 0 && (sub.OwnerType != "" || sub.OwnerID != "")) {
 			return ErrInvalidConfig
 		}
-		// Delivery validates encoding and keys per subscription so a historical
-		// malformed record cannot prevent the rest of the route from being sent.
+		// Delivery validates endpoints, encoding, and keys per subscription so a
+		// historical malformed record cannot prevent the rest of the route from being sent.
 	}
 	*r = newRoute(wire)
 	return nil
