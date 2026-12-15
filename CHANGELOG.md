@@ -6,6 +6,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-15
+
 ### Added
 
 - Standard-library Web Push client for RFC 8030 delivery, RFC 8291 payload encryption, RFC 8292 VAPID, and legacy `aesgcm`.
