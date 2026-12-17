@@ -5,7 +5,7 @@ Install `laravel-go-webpush`, generate a VAPID P-256 key pair, encrypt a payload
 ## Prerequisites
 
 - Go 1.27 or newer
-- For Laravel integration: `go.laravel.com` v0.3.0 (not required if you only import the root `webpush` package)
+- For Laravel integration: `go.laravel.com` v0.4.0 (not required if you only import the root `webpush` package)
 
 ## Install
 
