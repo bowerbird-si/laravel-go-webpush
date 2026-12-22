@@ -52,7 +52,7 @@ Diagnose sentinel errors, blocked push endpoints, VAPID startup checks, expired 
 ## Frequently asked questions
 
 **Why does `GOARCH=386` test only the root package?**
-The root `webpush` package builds and passes cleanly on 32-bit `GOARCH=386`. The `laravelwebpush` adapter imports `go.laravel.com` v0.3.0, whose `pagination` package overflows 32-bit `int`.
+The root `webpush` package builds and passes cleanly on 32-bit `GOARCH=386`. The `laravelwebpush` adapter imports `go.laravel.com` v0.5.0, whose `pagination` package overflows 32-bit `int`.
 
 **Why does an empty `webpush.Message` serialize as `[]` instead of `{}`?**
 `laravel-notification-channels/webpush` calls `json_encode($message->toArray())`, and PHP encodes an empty associative array as `[]`. `webpush.Message.Payload()` matches PHP byte-for-byte.

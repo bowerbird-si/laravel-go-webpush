@@ -9,7 +9,7 @@ The module contains two packages:
 | Package | What it provides |
 | --- | --- |
 | `webpush` | Framework-free core built only on the Go standard library: RFC 8291/legacy encryption, RFC 8292 VAPID keys and JWT signing, HTTPS-only SSRF-guarded HTTP delivery, sequential and pooled batching, and `Message` / `DeclarativeMessage` builders. |
-| `laravelwebpush` | Laravel for Go v0.4.0 integration: `VAPID_*` and `WEBPUSH_*` configuration, the `"webpush"` notification channel, `NotificationSent` and `NotificationFailed` events, `push_subscriptions` migration and `SubscriptionStore`, `webpush:vapid` command, and `Fake` test double. |
+| `laravelwebpush` | Laravel for Go v0.5.0 integration: `VAPID_*` and `WEBPUSH_*` configuration, the `"webpush"` notification channel, `NotificationSent` and `NotificationFailed` events, `push_subscriptions` migration and `SubscriptionStore`, `webpush:vapid` command, and `Fake` test double. |
 
 Install the module with `go get github.com/bowerbird-si/laravel-go-webpush`.
 

@@ -44,7 +44,7 @@ func (r recipient) WebPushRoute() Route { return r.route }
 
 type notificationMessage struct{ message ChannelMessage }
 
-func (n notificationMessage) Messages(any) (notification.Messages, error) {
+func (n notificationMessage) Messages(context.Context, any) (notification.Messages, error) {
 	return notification.Messages{Channels: []any{n.message}}, nil
 }
 

@@ -15,7 +15,7 @@ type OrderReady struct {
 	OrderID int
 }
 
-func (n OrderReady) Messages(any) (notification.Messages, error) {
+func (n OrderReady) Messages(context.Context, any) (notification.Messages, error) {
 	ttl := 300
 	msg, err := laravelwebpush.FromMessage(
 		webpush.NewMessage().

@@ -15,7 +15,7 @@ title = "Classic and declarative messages"
 text = "Build Service Worker `Message` payloads and W3C Declarative Web Push (`web_push: 8030`, `application/json`) `DeclarativeMessage` payloads with validation matching PHP."
 
 [[feature]]
-title = "Laravel for Go 0.3 channel"
+title = "Laravel for Go v0.5.0 channel"
 text = "`laravelwebpush` installs the `\"webpush\"` channel, `NotificationSent` and `NotificationFailed` events, `push_subscriptions` migration and store, `webpush:vapid` command, and `Fake` test double."
 
 [[feature]]

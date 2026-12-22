@@ -33,7 +33,7 @@ class OrderReady extends Notification
 ```go
 type OrderReady struct{}
 
-func (OrderReady) Messages(any) (notification.Messages, error) {
+func (OrderReady) Messages(context.Context, any) (notification.Messages, error) {
 	ttl := 300
 	msg, err := laravelwebpush.FromMessage(
 		webpush.NewMessage().

@@ -28,7 +28,7 @@ type cookbookOrderReady struct {
 	OrderID int
 }
 
-func (n cookbookOrderReady) Messages(any) (notification.Messages, error) {
+func (n cookbookOrderReady) Messages(context.Context, any) (notification.Messages, error) {
 	ttl := 300
 	msg, err := laravelwebpush.FromMessage(
 		webpush.NewMessage().
@@ -54,7 +54,7 @@ func (n cookbookOrderReady) Messages(any) (notification.Messages, error) {
 
 type cookbookSystemUpdate struct{}
 
-func (cookbookSystemUpdate) Messages(any) (notification.Messages, error) {
+func (cookbookSystemUpdate) Messages(context.Context, any) (notification.Messages, error) {
 	msg, err := laravelwebpush.FromDeclarativeMessage(
 		webpush.NewDeclarativeMessage().
 			Title("System update").
